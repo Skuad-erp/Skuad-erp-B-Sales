@@ -1,0 +1,80 @@
+package com.skuad.sales.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+
+@Entity
+@Table(name = "sales_orders")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class SalesOrder {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "so_number", nullable = false, length = 40)
+    private String soNumber;
+
+    @Column(name = "from_warehouse_code", nullable = false, length = 32)
+    private String fromWarehouseCode;
+
+    @Column(name = "to_warehouse_code", nullable = false, length = 32)
+    private String toWarehouseCode;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 24)
+    private SalesOrderStatus status;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private SalesOrderUrgency urgency;
+
+    @Column(name = "requested_by", nullable = false, length = 32)
+    private String requestedBy;
+
+    @Column(name = "requested_at")
+    private LocalDateTime requestedAt;
+
+    @Column(name = "requested_date", nullable = false)
+    private LocalDate requestedDate;
+
+    @Column(name = "requested_delivery_date")
+    private LocalDate requestedDeliveryDate;
+
+    @Column(name = "approved_by", length = 32)
+    private String approvedBy;
+
+    @Column(name = "approved_at")
+    private LocalDateTime approvedAt;
+
+    @Column(name = "approved_date")
+    private LocalDate approvedDate;
+
+    @Column(name = "canceled_by", length = 32)
+    private String canceledBy;
+
+    @Column(name = "canceled_at")
+    private LocalDateTime canceledAt;
+
+    @Column(name = "rejection_reason_code", length = 32)
+    private String rejectionReasonCode;
+
+    @Column(name = "rejection_note", length = 500)
+    private String rejectionNote;
+
+    @Column(name = "inventory_change_type", length = 20)
+    private String inventoryChangeType;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "inventory_request", columnDefinition = "jsonb")
+    private String inventoryRequest;
+
+    @Column(length = 500)
+    private String note;
+}
