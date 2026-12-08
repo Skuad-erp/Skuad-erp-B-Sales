@@ -18,14 +18,24 @@ Java 17을 설치한 뒤 프로젝트 폴더에서 실행합니다. IntelliJ에�
 
 ## PostgreSQL 연결
 
-PostgreSQL에 서비스용 데이터베이스를 만든 뒤 `postgres` 프로필을 사용합니다.
+PostgreSQL에 서비스용 데이터베이스를 만든 뒤 `postgres` 프로필을 사용합니다. 아래 예시는 개발 PC에서 Sales를 실행하고 User/Auth의 공개키 포트를 `18081`로 연결한 경우입니다.
 
 ```bash
 SPRING_PROFILES_ACTIVE=postgres \
 DB_URL=jdbc:postgresql://localhost:5432/sales_db \
 DB_USERNAME=postgres \
 DB_PASSWORD='<로컬 DB 비밀번호>' \
+AUTH_ISSUER_URI=http://user-auth:8080 \
+AUTH_JWKS_URI=http://127.0.0.1:18081/oauth2/jwks \
 ./gradlew bootRun
 ```
 
-현재 상태 점검을 제공하며 판매 업무 API와 Flyway 테이블 마이그레이션은 후속 개발에서 추가합니다.
+`AUTH_ISSUER_URI`는 User/Auth가 발급한 JWT의 `iss`와 일치해야 합니다. `AUTH_JWKS_URI`는 Sales가 실행되는 환경에서 접근할 수 있는 공개키 주소입니다. Compose 내부에서 Sales를 실행할 때는 `http://user-auth:8080/oauth2/jwks`를 사용합니다. 개발 PC의 포트가 달라지면 공개키 주소의 포트를 실제 연결 값으로 바꿉니다.
+
+Flyway는 `postgres` 프로필로 시작할 때 스키마 마이그레이션을 적용합니다. `/actuator/health`로 기동 상태를 확인한 뒤, 로그인 응답의 액세스 토큰을 `ACCESS_TOKEN`에, 조회 권한이 있는 발주 번호를 `SO_NUMBER`에 넣어 상세 조회가 HTTP 200을 반환하는지 확인합니다.
+
+```bash
+curl --fail --show-error --silent \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  "http://127.0.0.1:8085/api/sales-orders/${SO_NUMBER}"
+```
