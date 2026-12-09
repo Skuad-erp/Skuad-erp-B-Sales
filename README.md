@@ -39,3 +39,16 @@ curl --fail --show-error --silent \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
   "http://127.0.0.1:8085/api/sales-orders/${SO_NUMBER}"
 ```
+
+## 본사 발주 통합 검색
+
+본사 발주 목록에서 앞뒤 공백을 제거한 1~50자 검색어는 지점명도 조회합니다. 이 검색을 사용하려면 `postgres,service-auth` 프로필을 켜고 다음 환경 변수를 설정합니다.
+
+| 변수 | 값 |
+| --- | --- |
+| `INVENTORY_BASE_URL` | Sales에서 접근할 수 있는 Inventory 서비스 기본 주소 |
+| `AUTH_SERVICE_TOKEN_URI` | Sales에서 접근할 수 있는 User/Auth의 `/internal/oauth2/token` 주소 |
+| `SALES_SERVICE_CLIENT_ID` | `sales` |
+| `SALES_SERVICE_CLIENT_SECRET` | 환경에서 발급받은 Sales 서비스 비밀값 |
+
+지점명 조회에 필요한 설정이나 Inventory가 준비되지 않으면 해당 본사 검색은 `503 SO_DEPENDENCY_UNAVAILABLE`을 반환합니다. 검색어 없는 목록, 지점 목록, 발주 상세는 PostgreSQL 연결과 사용자 토큰으로 조회할 수 있습니다.

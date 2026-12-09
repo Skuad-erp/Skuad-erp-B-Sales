@@ -4,6 +4,7 @@ import com.skuad.sales.dto.ApiResponse;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.*;
 import org.springframework.http.*;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -37,6 +38,10 @@ class SecurityConfiguration {
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/sales-orders")
+                        .access((authentication, context) -> new AuthorizationDecision(
+                                authentication.get() instanceof JwtAuthenticationToken user
+                                        && "ACTIVE".equals(user.getToken().getClaimAsString("status"))))
                         .requestMatchers(HttpMethod.GET, "/api/sales-orders/{soNumber}").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors

@@ -1,17 +1,30 @@
 package com.skuad.sales.controller;
 
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
 import com.skuad.sales.dto.*;
+import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.service.SalesOrderService;
+import com.skuad.sales.service.SalesOrderService.InvalidListRequestException;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @RestController
@@ -25,11 +38,48 @@ public class SalesOrderController {
 
     private final SalesOrderService salesOrderService;
 
+    @GetMapping
+    public ApiResponse<PageResponse<SalesOrderListItemResponse>> listSalesOrders(
+            @Valid @ModelAttribute SalesOrderListRequest request,
+            @RequestParam(name = "startDate", required = false)
+            @DateTimeFormat(pattern = "uuuu-MM-dd") LocalDate startDate,
+            @RequestParam(name = "endDate", required = false)
+            @DateTimeFormat(pattern = "uuuu-MM-dd") LocalDate endDate,
+            @RequestParam(name = "statuses", required = false) List<SalesOrderStatus> statuses,
+            @RequestParam(name = "warehouseCode", required = false) String warehouseCode,
+            @RequestParam(name = "keyword", required = false) String keyword,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+
+        if (statuses != null && statuses.stream().anyMatch(Objects::isNull)) {
+            throw new InvalidListRequestException("statuses", "발주 상태를 올바르게 입력해 주세요.");
+        }
+
+        if (branchWarehouseCode == null) {
+            return ApiResponse.success(salesOrderService.listSalesOrders(
+                    request, startDate, endDate, statuses, warehouseCode, keyword));
+        }
+
+        return ApiResponse.success(salesOrderService.listBranchSalesOrders(
+                request, startDate, endDate, statuses, branchWarehouseCode, keyword));
+    }
+
     @GetMapping("/{soNumber}")
     public ApiResponse<SalesOrderDetailResponse> getSalesOrder(
             @PathVariable("soNumber") String soNumber,
             @AuthenticationPrincipal Jwt user
     ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+
+        if (branchWarehouseCode == null) {
+            return ApiResponse.success(salesOrderService.getSalesOrder(soNumber));
+        }
+
+        return ApiResponse.success(salesOrderService.getBranchSalesOrder(soNumber, branchWarehouseCode));
+    }
+
+    private String resolveBranchWarehouseCode(Jwt user) {
         if (user == null) {
             throw new AuthenticationCredentialsNotFoundException("유효한 로그인 토큰이 필요합니다.");
         }
@@ -43,20 +93,58 @@ public class SalesOrderController {
         }
 
         if (HQ_ROLES.contains(role) && "HQ".equals(tenancyType) && "HQ".equals(tenancyCode)) {
-            return ApiResponse.success(salesOrderService.getSalesOrder(soNumber));
+            return null;
         }
 
         if (BRANCH_ROLES.contains(role) && "BRANCH".equals(tenancyType)
                 && tenancyCode != null && tenancyCode.startsWith("WH-BR-")) {
-            return ApiResponse.success(salesOrderService.getBranchSalesOrder(soNumber, tenancyCode));
+            return tenancyCode;
         }
 
         throw new AccessDeniedException("이 기능을 사용할 권한이 없습니다.");
+    }
+
+    @ExceptionHandler(SearchUnavailableException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public ApiResponse<Void> handleWarehouseSearchUnavailable() {
+        return ApiResponse.failure("SO_DEPENDENCY_UNAVAILABLE",
+                "지점명 검색을 일시적으로 사용할 수 없습니다.", Map.of("service", "inventory"));
     }
 
     @ExceptionHandler(SalesOrderNotFoundException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public ApiResponse<Void> handleOrderNotFound(SalesOrderNotFoundException exception) {
         return ApiResponse.failure("SO_NOT_FOUND", exception.getMessage(), null);
+    }
+
+    @ExceptionHandler(InvalidListRequestException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleInvalidListRequest(InvalidListRequestException exception) {
+        return validationFailure(Map.of(exception.getField(), exception.getMessage()));
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleQueryFormat(MethodArgumentTypeMismatchException exception) {
+        return validationFailure(Map.of(exception.getName(), "입력값의 형식이 올바르지 않습니다."));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleValidation(MethodArgumentNotValidException exception) {
+        Map<String, String> details = new LinkedHashMap<>();
+
+        for (FieldError error : exception.getBindingResult().getFieldErrors()) {
+            String message = error.isBindingFailure()
+                    ? "입력값의 형식이 올바르지 않습니다."
+                    : error.getDefaultMessage();
+            details.putIfAbsent(error.getField(), message);
+        }
+
+        return validationFailure(details);
+    }
+
+    private static ApiResponse<Void> validationFailure(Map<String, String> details) {
+        return ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.", details);
     }
 }
