@@ -4,12 +4,12 @@ spring:
       client:
         provider:
           user-auth:
-            token-uri: ${AUTH_SERVICE_TOKEN_URI}
+            token-uri: ${AUTH_TOKEN_URI}
         registration:
           inventory:
             provider: user-auth
-            client-id: ${SALES_SERVICE_CLIENT_ID}
-            client-secret: ${SALES_SERVICE_CLIENT_SECRET}
+            client-id: ${SALES_CLIENT_ID}
+            client-secret: ${SALES_CLIENT_SECRET}
             client-authentication-method: client_secret_basic
             authorization-grant-type: client_credentials
             scope:
