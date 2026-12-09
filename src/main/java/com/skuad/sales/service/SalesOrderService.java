@@ -1,6 +1,7 @@
 package com.skuad.sales.service;
 
 import com.skuad.sales.client.inventory.InventoryWarehouseClient;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
 import com.skuad.sales.dto.*;
 import com.skuad.sales.entity.*;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
@@ -9,8 +10,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -45,6 +49,7 @@ public class SalesOrderService {
     private final SalesOrderLineRepository salesOrderLineRepository;
     private final SalesDeliveryRepository salesDeliveryRepository;
     private final Optional<InventoryWarehouseClient> inventoryWarehouseClient;
+    private final PlatformTransactionManager transactionManager;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getSalesOrder(String soNumber) {
@@ -60,7 +65,6 @@ public class SalesOrderService {
         return toDetailResponse(order);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<SalesOrderListItemResponse> listSalesOrders(
             SalesOrderListRequest request,
             LocalDate startDate,
@@ -73,7 +77,6 @@ public class SalesOrderService {
                 normalize(warehouseCode), keyword, HQ_SORTS, true);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<SalesOrderListItemResponse> listBranchSalesOrders(
             SalesOrderListRequest request,
             LocalDate startDate,
@@ -103,10 +106,8 @@ public class SalesOrderService {
         validateDate("endDate", endDate);
 
         LocalDate end = endDate == null ? LocalDate.now(SEOUL_ZONE) : endDate;
-        LocalDate start = startDate == null ? end.minusDays(DEFAULT_LOOKBACK_DAYS) : startDate;
-        if (start.isBefore(MIN_LIST_DATE)) {
-            start = MIN_LIST_DATE;
-        }
+        LocalDate requestedStart = startDate == null ? end.minusDays(DEFAULT_LOOKBACK_DAYS) : startDate;
+        LocalDate start = requestedStart.isBefore(MIN_LIST_DATE) ? MIN_LIST_DATE : requestedStart;
         String rangeField = endDate == null ? "startDate" : "endDate";
         if (start.isAfter(end)) {
             throw new InvalidListRequestException(rangeField, "시작일은 종료일보다 늦을 수 없습니다.");
@@ -124,39 +125,51 @@ public class SalesOrderService {
                 ? DEFAULT_LIST_STATUSES : requestedStatuses;
         List<String> statusNames = statuses.stream().map(SalesOrderStatus::name).toList();
         String search = normalize(keyword);
-        String[] matchingWarehouseCodes = new String[0];
-        if (includeWarehouseInSearch && inventoryWarehouseClient.isPresent()) {
-            matchingWarehouseCodes = inventoryWarehouseClient.get()
-                    .searchBranchWarehouseCodes(search)
-                    .toArray(String[]::new);
-        }
+        String[] matchingWarehouseCodes = findMatchingWarehouseCodes(search, includeWarehouseInSearch);
 
         int pageSize = Integer.parseInt(request.size());
         long offset = (request.page() - 1L) * pageSize;
 
-        long totalCount = salesOrderRepository.countListRows(
-                start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes);
-        int totalPages = Math.toIntExact(totalCount / pageSize + (totalCount % pageSize == 0 ? 0 : 1));
-        if (offset >= totalCount) {
-            return new PageResponse<>(List.of(), totalCount, totalPages);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setReadOnly(true);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return transaction.execute(status -> {
+            long totalCount = salesOrderRepository.countListRows(
+                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes);
+            int totalPages = Math.toIntExact(totalCount / pageSize + (totalCount % pageSize == 0 ? 0 : 1));
+            if (offset >= totalCount) {
+                return new PageResponse<>(List.of(), totalCount, totalPages);
+            }
+
+            List<SalesOrderListRow> rows = salesOrderRepository.findListRows(
+                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
+                    sort, request.direction(), pageSize, offset);
+            List<SalesOrderListItemResponse> items = rows.stream()
+                    .map(row -> new SalesOrderListItemResponse(
+                            row.getSoNumber(),
+                            row.getRequestedDate(),
+                            row.getRequestedDeliveryDate(),
+                            Math.toIntExact(row.getLineCount()),
+                            row.getTotalQuantity(),
+                            row.getTotalQuantityUnit(),
+                            SalesOrderStatus.valueOf(row.getStatus())
+                    ))
+                    .toList();
+
+            return new PageResponse<>(items, totalCount, totalPages);
+        });
+    }
+
+    private String[] findMatchingWarehouseCodes(String search, boolean includeWarehouseInSearch) {
+        if (!includeWarehouseInSearch || search.isEmpty()
+                || search.length() > InventoryWarehouseClient.MAX_SEARCH_KEYWORD_LENGTH) {
+            return new String[0];
         }
 
-        List<SalesOrderListRow> rows = salesOrderRepository.findListRows(
-                start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
-                sort, request.direction(), pageSize, offset);
-        List<SalesOrderListItemResponse> items = rows.stream()
-                .map(row -> new SalesOrderListItemResponse(
-                        row.getSoNumber(),
-                        row.getRequestedDate(),
-                        row.getRequestedDeliveryDate(),
-                        Math.toIntExact(row.getLineCount()),
-                        row.getTotalQuantity(),
-                        row.getTotalQuantityUnit(),
-                        SalesOrderStatus.valueOf(row.getStatus())
-                ))
-                .toList();
-
-        return new PageResponse<>(items, totalCount, totalPages);
+        return inventoryWarehouseClient
+                .orElseThrow(() -> new SearchUnavailableException("Inventory 지점명 검색이 설정되지 않았습니다."))
+                .searchBranchWarehouseCodes(search)
+                .toArray(String[]::new);
     }
 
     private static String normalize(String value) {
