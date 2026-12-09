@@ -2,12 +2,116 @@ package com.skuad.sales.repository;
 
 import com.skuad.sales.entity.SalesOrder;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
 public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
+    String LIST_FILTER = """
+            FROM sales_orders so
+            WHERE so.requested_date BETWEEN :startDate AND :endDate
+              AND so.status IN (:statuses)
+              AND (:warehouseCode = '' OR so.to_warehouse_code = :warehouseCode)
+              AND (
+                  :keyword = ''
+                  OR strpos(lower(so.so_number), lower(:keyword)) > 0
+                  OR (:includeWarehouseInSearch AND (
+                      strpos(lower(so.to_warehouse_code), lower(:keyword)) > 0
+                      OR so.to_warehouse_code = ANY(CAST(:matchingWarehouseCodes AS varchar[]))
+                  ))
+                  OR EXISTS (
+                      SELECT 1
+                      FROM sales_order_lines sol
+                      WHERE sol.so_id = so.id
+                        AND (strpos(lower(sol.sku), lower(:keyword)) > 0
+                             OR strpos(lower(sol.name_snapshot), lower(:keyword)) > 0)
+                  )
+              )
+            """;
+
     Optional<SalesOrder> findBySoNumber(String soNumber);
 
     Optional<SalesOrder> findBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
+
+    @Query(value = """
+            WITH matched_orders AS (
+                SELECT so.id, so.so_number, so.requested_date, so.requested_delivery_date, so.status
+            """ + LIST_FILTER + """
+            ),
+            list_rows AS (
+                SELECT so.so_number, so.requested_date, so.requested_delivery_date, so.status,
+                       totals.line_count,
+                       CASE WHEN totals.unit IS NOT NULL THEN totals.quantity END AS total_quantity,
+                       totals.unit AS total_quantity_unit,
+                       totals.amount AS total_amount
+                FROM matched_orders so
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS line_count,
+                           sum(sol.ordered_quantity) AS quantity,
+                           CASE WHEN count(DISTINCT sol.unit_snapshot) = 1
+                                     AND min(sol.unit_snapshot) IN ('EA', 'SET', 'L', 'BOX')
+                                THEN min(sol.unit_snapshot) END AS unit,
+                           coalesce(sum(sol.unit_price_snapshot * sol.ordered_quantity), 0) AS amount
+                    FROM sales_order_lines sol
+                    WHERE sol.so_id = so.id
+                ) totals
+            )
+            SELECT so_number AS "soNumber",
+                   requested_date AS "requestedDate",
+                   requested_delivery_date AS "requestedDeliveryDate",
+                   line_count AS "lineCount",
+                   total_quantity AS "totalQuantity",
+                   total_quantity_unit AS "totalQuantityUnit",
+                   status AS "status"
+            FROM list_rows
+            ORDER BY
+                CASE WHEN :sort = 'requestedDate' AND :direction = 'asc'
+                     THEN requested_date END ASC,
+                CASE WHEN :sort = 'requestedDate' AND :direction = 'desc'
+                     THEN requested_date END DESC,
+                CASE WHEN :sort = 'requestedDeliveryDate' AND :direction = 'asc'
+                     THEN requested_delivery_date END ASC NULLS LAST,
+                CASE WHEN :sort = 'requestedDeliveryDate' AND :direction = 'desc'
+                     THEN requested_delivery_date END DESC NULLS LAST,
+                CASE WHEN :sort = 'totalQuantity'
+                     THEN total_quantity_unit END ASC NULLS LAST,
+                CASE WHEN :sort = 'totalQuantity' AND :direction = 'asc'
+                     THEN total_quantity END ASC NULLS LAST,
+                CASE WHEN :sort = 'totalQuantity' AND :direction = 'desc'
+                     THEN total_quantity END DESC NULLS LAST,
+                CASE WHEN :sort = 'totalAmount' AND :direction = 'asc'
+                     THEN total_amount END ASC,
+                CASE WHEN :sort = 'totalAmount' AND :direction = 'desc'
+                     THEN total_amount END DESC,
+                so_number ASC
+            LIMIT :pageSize OFFSET :offset
+            """, nativeQuery = true)
+    List<SalesOrderListRow> findListRows(
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate,
+            @Param("statuses") List<String> statuses,
+            @Param("warehouseCode") String warehouseCode,
+            @Param("includeWarehouseInSearch") boolean includeWarehouseInSearch,
+            @Param("keyword") String keyword,
+            @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes,
+            @Param("sort") String sort,
+            @Param("direction") String direction,
+            @Param("pageSize") int pageSize,
+            @Param("offset") long offset
+    );
+
+    @Query(value = "SELECT count(*) " + LIST_FILTER, nativeQuery = true)
+    long countListRows(
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate,
+            @Param("statuses") List<String> statuses,
+            @Param("warehouseCode") String warehouseCode,
+            @Param("includeWarehouseInSearch") boolean includeWarehouseInSearch,
+            @Param("keyword") String keyword,
+            @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes
+    );
 }
