@@ -104,7 +104,7 @@ public class InventoryWarehouseClient {
                 throw new SearchUnavailableException("Inventory 지점 검색 응답이 올바르지 않습니다.");
             }
             return response.data().warehouseCodes();
-        } catch (OAuth2AuthorizationException | RestClientException exception) {
+        } catch (OAuth2AuthorizationException | RestClientException | IllegalArgumentException exception) {
             throw new SearchUnavailableException("Inventory 지점 검색 요청에 실패했습니다.", exception);
         }
     }
