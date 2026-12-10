@@ -31,7 +31,7 @@ import java.util.Set;
 public class SalesOrderService {
 
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
-    private static final int DEFAULT_LOOKBACK_DAYS = 90;
+    private static final int DEFAULT_PERIOD_DAYS = 90;
     private static final int MAX_LOOKBACK_DAYS = 365;
     private static final LocalDate MIN_LIST_DATE = LocalDate.of(1, 1, 1);
     private static final LocalDate MAX_LIST_DATE = LocalDate.of(9999, 12, 31);
@@ -81,7 +81,7 @@ public class SalesOrderService {
 
     private SalesOrderSummaryResponse findSummary(String warehouseCode) {
         LocalDate today = LocalDate.now(SEOUL_ZONE);
-        LocalDate startDate = today.minusDays(DEFAULT_LOOKBACK_DAYS);
+        LocalDate startDate = today.minusDays(DEFAULT_PERIOD_DAYS - 1L);
         SalesOrderSummaryRow row = salesOrderRepository.findSummary(startDate, today, warehouseCode);
 
         return new SalesOrderSummaryResponse(
@@ -134,7 +134,7 @@ public class SalesOrderService {
         validateDate("endDate", endDate);
 
         LocalDate end = endDate == null ? LocalDate.now(SEOUL_ZONE) : endDate;
-        LocalDate requestedStart = startDate == null ? end.minusDays(DEFAULT_LOOKBACK_DAYS) : startDate;
+        LocalDate requestedStart = startDate == null ? end.minusDays(DEFAULT_PERIOD_DAYS - 1L) : startDate;
         LocalDate start = requestedStart.isBefore(MIN_LIST_DATE) ? MIN_LIST_DATE : requestedStart;
         String rangeField = endDate == null ? "startDate" : "endDate";
         if (start.isAfter(end)) {
