@@ -65,6 +65,34 @@ public class SalesOrderService {
         return toDetailResponse(order);
     }
 
+    @Transactional(readOnly = true)
+    public SalesOrderSummaryResponse getSalesOrderSummary() {
+        return findSummary("");
+    }
+
+    @Transactional(readOnly = true)
+    public SalesOrderSummaryResponse getBranchSalesOrderSummary(String branchWarehouseCode) {
+        if (branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
+            throw new AccessDeniedException("지점 소속을 확인할 수 없습니다.");
+        }
+
+        return findSummary(branchWarehouseCode);
+    }
+
+    private SalesOrderSummaryResponse findSummary(String warehouseCode) {
+        LocalDate today = LocalDate.now(SEOUL_ZONE);
+        LocalDate startDate = today.minusDays(DEFAULT_LOOKBACK_DAYS);
+        SalesOrderSummaryRow row = salesOrderRepository.findSummary(startDate, today, warehouseCode);
+
+        return new SalesOrderSummaryResponse(
+                row.getTotalCount(),
+                row.getRequestedCount(),
+                row.getApprovedCount(),
+                row.getShippedCount(),
+                row.getDelayedCount()
+        );
+    }
+
     public PageResponse<SalesOrderListItemResponse> listSalesOrders(
             SalesOrderListRequest request,
             LocalDate startDate,

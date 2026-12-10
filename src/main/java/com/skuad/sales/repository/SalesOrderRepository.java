@@ -114,4 +114,23 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             @Param("keyword") String keyword,
             @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes
     );
+    @Query(value = """
+            SELECT count(*) AS "totalCount",
+                   count(*) FILTER (WHERE so.status = 'REQUESTED') AS "requestedCount",
+                   count(*) FILTER (WHERE so.status = 'APPROVED') AS "approvedCount",
+                   count(*) FILTER (WHERE so.status = 'SHIPPED') AS "shippedCount",
+                   count(*) FILTER (
+                       WHERE so.status IN ('REQUESTED', 'APPROVED', 'SHIPPED')
+                         AND so.requested_delivery_date < :endDate
+                   ) AS "delayedCount"
+            FROM sales_orders so
+            WHERE so.requested_date BETWEEN :startDate AND :endDate
+              AND so.status NOT IN ('CANCELED', 'REJECTED')
+              AND (:warehouseCode = '' OR so.to_warehouse_code = :warehouseCode)
+            """, nativeQuery = true)
+    SalesOrderSummaryRow findSummary(
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate,
+            @Param("warehouseCode") String warehouseCode
+    );
 }
