@@ -65,6 +65,20 @@ public class SalesOrderController {
                 request, startDate, endDate, statuses, branchWarehouseCode, keyword));
     }
 
+    @GetMapping("/summary")
+    public ApiResponse<SalesOrderSummaryResponse> getSalesOrderSummary(
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+
+        if (branchWarehouseCode == null) {
+            return ApiResponse.success(salesOrderService.getSalesOrderSummary());
+        }
+
+        return ApiResponse.success(
+                salesOrderService.getBranchSalesOrderSummary(branchWarehouseCode));
+    }
+
     @GetMapping("/{soNumber}")
     public ApiResponse<SalesOrderDetailResponse> getSalesOrder(
             @PathVariable("soNumber") String soNumber,

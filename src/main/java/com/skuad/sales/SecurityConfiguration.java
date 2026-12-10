@@ -38,7 +38,7 @@ class SecurityConfiguration {
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/sales-orders")
+                        .requestMatchers(HttpMethod.GET, "/api/sales-orders", "/api/sales-orders/summary")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 authentication.get() instanceof JwtAuthenticationToken user
                                         && "ACTIVE".equals(user.getToken().getClaimAsString("status"))))
