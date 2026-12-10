@@ -21,7 +21,7 @@ class InventoryWarehouseClientTest {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
                 .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
                 .scope("inventory")
-                .tokenUri("${AUTH_SERVICE_TOKEN_URI}")
+                .tokenUri("${AUTH_TOKEN_URI}")
                 .build();
         InMemoryClientRegistrationRepository registrations = new InMemoryClientRegistrationRepository(registration);
         InventoryWarehouseClient client = new InventoryWarehouseClient(registrations,
