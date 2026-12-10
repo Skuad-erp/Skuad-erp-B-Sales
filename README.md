@@ -52,3 +52,16 @@ curl --fail --show-error --silent \
 | `SALES_CLIENT_SECRET` | 환경에서 발급받은 Sales 서비스 비밀값 |
 
 지점명 조회에 필요한 설정이나 Inventory가 준비되지 않으면 해당 본사 검색은 `503 SO_DEPENDENCY_UNAVAILABLE`을 반환합니다. 검색어 없는 목록, 지점 목록, 발주 상세는 PostgreSQL 연결과 사용자 토큰으로 조회할 수 있습니다.
+
+## Docker 실행과 이미지 발행
+
+Sales 컨테이너는 내부 포트 `8080`을 사용합니다. 아래 명령으로 로컬 이미지를 빌드하고 기본 프로필의 기동을 확인할 수 있습니다.
+
+```bash
+docker build -t sales:local .
+docker run --rm -e SERVER_ADDRESS=0.0.0.0 -p 127.0.0.1:18085:8080 sales:local
+```
+
+컨테이너가 실행된 뒤 다른 터미널에서 `curl --fail http://127.0.0.1:18085/actuator/health`를 호출하면 인증 없이 상태를 확인할 수 있습니다. PostgreSQL로 실행할 때는 `.env.example`을 참고해 Compose에서 연결 값을 전달합니다. 개발용 발주 시드는 `postgres,dev` 프로필로 시작할 때 적재됩니다.
+
+PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니다. `main` 반영 후 CI에 성공하면 `ghcr.io/skuad-erp/sales:<커밋 SHA>`로 이미지를 발행합니다.
