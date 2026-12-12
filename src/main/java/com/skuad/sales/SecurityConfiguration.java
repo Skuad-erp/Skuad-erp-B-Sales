@@ -14,6 +14,7 @@ import org.springframework.security.oauth2.core.*;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.*;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -33,11 +34,17 @@ class SecurityConfiguration {
                     "AUTH_ACCESS_TOKEN_INVALID", "유효한 로그인 토큰이 필요합니다.");
         };
 
+        var dashboardRoute = PathPatternRequestMatcher.pathPattern("/api/sales/dashboard");
+
         return http
+                .csrf(csrf -> csrf.ignoringRequestMatchers(dashboardRoute))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                        .requestMatchers(dashboardRoute)
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(hasActiveHqAccess(authentication.get())))
                         .requestMatchers(HttpMethod.GET, "/api/sales-orders", "/api/sales-orders/summary")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 authentication.get() instanceof JwtAuthenticationToken user
@@ -52,6 +59,20 @@ class SecurityConfiguration {
                         .authenticationEntryPoint(unauthorized)
                         .jwt(Customizer.withDefaults()))
                 .build();
+    }
+
+    private static boolean hasActiveHqAccess(Authentication authentication) {
+        if (!(authentication instanceof JwtAuthenticationToken user)) {
+            return false;
+        }
+
+        Jwt token = user.getToken();
+        String role = token.getClaimAsString("role");
+
+        return ("ADMIN".equals(role) || "HQ_MANAGER".equals(role) || "HQ_STAFF".equals(role))
+                && "ACTIVE".equals(token.getClaimAsString("status"))
+                && "HQ".equals(token.getClaimAsString("tenancy_type"))
+                && "HQ".equals(token.getClaimAsString("tenancy_code"));
     }
 
     @Bean

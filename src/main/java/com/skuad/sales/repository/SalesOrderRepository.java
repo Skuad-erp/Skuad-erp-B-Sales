@@ -133,4 +133,84 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             @Param("endDate") LocalDate endDate,
             @Param("warehouseCode") String warehouseCode
     );
+
+    @Query(value = """
+            SELECT count(*) FILTER (WHERE so.status = 'REQUESTED') AS "requestedCount",
+                   count(*) FILTER (WHERE so.status = 'APPROVED') AS "approvedCount"
+            FROM sales_orders so
+            WHERE so.status IN ('REQUESTED', 'APPROVED')
+            """, nativeQuery = true)
+    DashboardCounts findDashboardCounts();
+
+    @Query(value = """
+            WITH latest_orders AS (
+                SELECT so.id, so.so_number, so.to_warehouse_code,
+                       CASE WHEN so.status = 'APPROVED' THEN so.approved_date
+                            ELSE so.requested_date END AS reference_date,
+                       CASE WHEN so.status = 'APPROVED' THEN so.approved_at
+                            ELSE so.requested_at END AS reference_at
+                FROM sales_orders so
+                WHERE so.status = :status
+                ORDER BY reference_date DESC NULLS LAST,
+                         reference_at DESC NULLS LAST,
+                         so.so_number ASC
+                LIMIT 7
+            )
+            SELECT so.so_number AS "soNumber",
+                   so.to_warehouse_code AS "toWarehouseCode",
+                   so.reference_date AS "referenceDate",
+                   items.first_item_name AS "firstItemName",
+                   items.line_count AS "lineCount"
+            FROM latest_orders so
+            CROSS JOIN LATERAL (
+                SELECT (array_agg(sol.name_snapshot ORDER BY sol.line_no))[1] AS first_item_name,
+                       count(*) AS line_count
+                FROM sales_order_lines sol
+                WHERE sol.so_id = so.id
+            ) items
+            ORDER BY so.reference_date DESC NULLS LAST,
+                     so.reference_at DESC NULLS LAST,
+                     so.so_number ASC
+            """, nativeQuery = true)
+    List<WaitingDashboardOrderRow> findLatestDashboardOrders(@Param("status") String status);
+
+    @Query(value = """
+            SELECT so.so_number AS "soNumber",
+                   so.to_warehouse_code AS "toWarehouseCode",
+                   so.requested_delivery_date AS "requestedDeliveryDate",
+                   items.first_item_name AS "firstItemName",
+                   items.line_count AS "lineCount"
+            FROM sales_orders so
+            CROSS JOIN LATERAL (
+                SELECT (array_agg(sol.name_snapshot ORDER BY sol.line_no))[1] AS first_item_name,
+                       count(*) AS line_count
+                FROM sales_order_lines sol
+                WHERE sol.so_id = so.id
+            ) items
+            WHERE so.status = 'SHIPPED'
+              AND so.requested_delivery_date < :today
+            ORDER BY so.requested_delivery_date ASC, so.so_number ASC
+            """, nativeQuery = true)
+    List<DelayedDashboardOrderRow> findDelayedDashboardOrders(@Param("today") LocalDate today);
+
+    interface DashboardCounts {
+        long getRequestedCount();
+        long getApprovedCount();
+    }
+
+    interface WaitingDashboardOrderRow {
+        String getSoNumber();
+        String getToWarehouseCode();
+        LocalDate getReferenceDate();
+        String getFirstItemName();
+        long getLineCount();
+    }
+
+    interface DelayedDashboardOrderRow {
+        String getSoNumber();
+        String getToWarehouseCode();
+        LocalDate getRequestedDeliveryDate();
+        String getFirstItemName();
+        long getLineCount();
+    }
 }
