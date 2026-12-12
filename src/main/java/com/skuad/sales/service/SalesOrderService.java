@@ -92,6 +92,60 @@ public class SalesOrderService {
                 row.getDelayedCount()
         );
     }
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SalesOrderDashboardResponse getSalesOrderDashboard() {
+        LocalDate today = LocalDate.now(SEOUL_ZONE);
+        SalesOrderRepository.DashboardCounts counts = salesOrderRepository.findDashboardCounts();
+
+        List<SalesOrderDashboardResponse.WaitingOrder> requestedOrders =
+                findDashboardWaitingOrders(SalesOrderStatus.REQUESTED);
+        List<SalesOrderDashboardResponse.WaitingOrder> approvedOrders =
+                findDashboardWaitingOrders(SalesOrderStatus.APPROVED);
+
+        List<SalesOrderDashboardResponse.DelayedOrder> delayedOrders = new ArrayList<>();
+        for (SalesOrderRepository.DelayedDashboardOrderRow row
+                : salesOrderRepository.findDelayedDashboardOrders(today)) {
+            LocalDate requestedDeliveryDate = row.getRequestedDeliveryDate();
+            delayedOrders.add(new SalesOrderDashboardResponse.DelayedOrder(
+                    row.getSoNumber(),
+                    "SO",
+                    row.getToWarehouseCode(),
+                    requestedDeliveryDate,
+                    formatDashboardItemSummary(row.getFirstItemName(), row.getLineCount()),
+                    ChronoUnit.DAYS.between(requestedDeliveryDate, today)
+            ));
+        }
+
+        return new SalesOrderDashboardResponse(
+                counts.getRequestedCount(),
+                counts.getApprovedCount(),
+                requestedOrders,
+                approvedOrders,
+                List.copyOf(delayedOrders)
+        );
+    }
+
+    private List<SalesOrderDashboardResponse.WaitingOrder> findDashboardWaitingOrders(SalesOrderStatus status) {
+        return salesOrderRepository.findLatestDashboardOrders(status.name()).stream()
+                .map(row -> new SalesOrderDashboardResponse.WaitingOrder(
+                        row.getSoNumber(),
+                        "SO",
+                        row.getToWarehouseCode(),
+                        row.getReferenceDate(),
+                        formatDashboardItemSummary(row.getFirstItemName(), row.getLineCount())
+                ))
+                .toList();
+    }
+
+    private static String formatDashboardItemSummary(String firstItemName, long lineCount) {
+        if (lineCount == 0) {
+            return "품목 없음";
+        }
+        if (lineCount == 1) {
+            return firstItemName;
+        }
+        return firstItemName + " 외 " + (lineCount - 1) + "건";
+    }
 
     public PageResponse<SalesOrderListItemResponse> listSalesOrders(
             SalesOrderListRequest request,
