@@ -77,4 +77,21 @@ public class SalesOrder {
 
     @Column(length = 500)
     private String note;
+
+    @Builder
+    public SalesOrder(
+            String soNumber, String fromWarehouseCode, String toWarehouseCode, SalesOrderUrgency urgency,
+            String requestedBy, LocalDateTime requestedAt, LocalDate requestedDeliveryDate, String note
+    ) {
+        this.soNumber = soNumber;
+        this.fromWarehouseCode = fromWarehouseCode;
+        this.toWarehouseCode = toWarehouseCode;
+        this.status = SalesOrderStatus.REQUESTED;
+        this.urgency = urgency;
+        this.requestedBy = requestedBy;
+        this.requestedAt = requestedAt;
+        this.requestedDate = requestedAt.toLocalDate();
+        this.requestedDeliveryDate = requestedDeliveryDate;
+        this.note = note;
+    }
 }

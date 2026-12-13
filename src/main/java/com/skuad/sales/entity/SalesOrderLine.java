@@ -38,4 +38,19 @@ public class SalesOrderLine {
 
     @Column(name = "received_quantity", nullable = false)
     private Integer receivedQuantity;
+
+    @Builder
+    public SalesOrderLine(
+            Long soId, Integer lineNo, String sku, String nameSnapshot, String unitSnapshot,
+            BigDecimal unitPriceSnapshot, Integer orderedQuantity
+    ) {
+        this.soId = soId;
+        this.lineNo = lineNo;
+        this.sku = sku;
+        this.nameSnapshot = nameSnapshot;
+        this.unitSnapshot = unitSnapshot;
+        this.unitPriceSnapshot = unitPriceSnapshot;
+        this.orderedQuantity = orderedQuantity;
+        this.receivedQuantity = 0;
+    }
 }

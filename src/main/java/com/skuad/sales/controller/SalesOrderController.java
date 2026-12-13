@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -37,6 +38,21 @@ public class SalesOrderController {
     private static final Set<String> BRANCH_ROLES = Set.of("BRANCH_MANAGER", "BRANCH_STAFF");
 
     private final SalesOrderService salesOrderService;
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<SalesOrderCreateResponse> submitSalesOrder(
+            @Valid @RequestBody SalesOrderCreateRequest request,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+        if (branchWarehouseCode == null) {
+            throw new AccessDeniedException("지점 역할만 발주를 제출할 수 있습니다.");
+        }
+
+        return ApiResponse.success(
+                salesOrderService.submitSalesOrder(request, user.getSubject(), branchWarehouseCode));
+    }
 
     @GetMapping
     public ApiResponse<PageResponse<SalesOrderListItemResponse>> listSalesOrders(
@@ -156,6 +172,12 @@ public class SalesOrderController {
         }
 
         return validationFailure(details);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleInvalidRequestFormat() {
+        return ApiResponse.failure("REQUEST_INVALID_FORMAT", "요청 형식이 올바르지 않습니다.", null);
     }
 
     private static ApiResponse<Void> validationFailure(Map<String, String> details) {
