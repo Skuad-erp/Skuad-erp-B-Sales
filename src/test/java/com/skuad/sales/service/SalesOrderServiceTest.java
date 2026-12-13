@@ -48,7 +48,7 @@ class SalesOrderServiceTest {
     @BeforeEach
     void setUp() {
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
-                salesDeliveryRepository, Optional.empty(), transactionManager);
+                salesDeliveryRepository, Optional.empty(), Optional.empty(), transactionManager);
     }
 
     @Test

@@ -37,6 +37,9 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
     Optional<SalesOrder> findBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
 
+    @Query(value = "SELECT nextval('sales_order_number_seq')", nativeQuery = true)
+    long nextSalesOrderSequence();
+
     @Query(value = """
             WITH matched_orders AS (
                 SELECT so.id, so.so_number, so.requested_date, so.requested_delivery_date, so.status

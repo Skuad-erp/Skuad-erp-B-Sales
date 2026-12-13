@@ -1,7 +1,10 @@
 package com.skuad.sales;
 
 import com.skuad.sales.dto.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.*;
 import org.springframework.http.*;
 import org.springframework.security.authorization.AuthorizationDecision;
@@ -15,6 +18,9 @@ import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.*;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -26,8 +32,12 @@ class SecurityConfiguration {
 
     @Bean
     @Profile("postgres")
-    SecurityFilterChain securityFilterChain(HttpSecurity http, JsonMapper jsonMapper)
-            throws Exception {
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            JsonMapper jsonMapper,
+            @Qualifier("requestMappingHandlerMapping")
+            ObjectProvider<RequestMappingHandlerMapping> handlerMappings
+    ) throws Exception {
         AuthenticationEntryPoint unauthorized = (request, response, exception) -> {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
             writeError(response, jsonMapper, HttpStatus.UNAUTHORIZED,
@@ -35,9 +45,14 @@ class SecurityConfiguration {
         };
 
         var dashboardRoute = PathPatternRequestMatcher.pathPattern("/api/sales/dashboard");
+        String salesOrdersPath = "/api/sales-orders";
+        var salesOrdersRoute = PathPatternRequestMatcher.pathPattern(salesOrdersPath);
+        var submitSalesOrder = PathPatternRequestMatcher.pathPattern(HttpMethod.POST, salesOrdersPath);
+        RequestMatcher unsupportedSalesOrdersMethod = request ->
+                salesOrdersRoute.matches(request) && isUnsupportedMethod(request, handlerMappings);
 
         return http
-                .csrf(csrf -> csrf.ignoringRequestMatchers(dashboardRoute))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(dashboardRoute, submitSalesOrder, unsupportedSalesOrdersMethod))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
@@ -45,11 +60,19 @@ class SecurityConfiguration {
                         .requestMatchers(dashboardRoute)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveHqAccess(authentication.get())))
-                        .requestMatchers(HttpMethod.GET, "/api/sales-orders", "/api/sales-orders/summary")
+                        .requestMatchers(submitSalesOrder)
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(hasActiveBranchAccess(authentication.get())))
+                        .requestMatchers(HttpMethod.GET, salesOrdersPath, "/api/sales-orders/summary")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 authentication.get() instanceof JwtAuthenticationToken user
                                         && "ACTIVE".equals(user.getToken().getClaimAsString("status"))))
                         .requestMatchers(HttpMethod.GET, "/api/sales-orders/{soNumber}").authenticated()
+                        .requestMatchers(unsupportedSalesOrdersMethod)
+                        .access((authentication, context) -> {
+                            Authentication user = authentication.get();
+                            return new AuthorizationDecision(hasActiveHqAccess(user) || hasActiveBranchAccess(user));
+                        })
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint(unauthorized)
@@ -59,6 +82,37 @@ class SecurityConfiguration {
                         .authenticationEntryPoint(unauthorized)
                         .jwt(Customizer.withDefaults()))
                 .build();
+    }
+
+    private static boolean isUnsupportedMethod(
+            HttpServletRequest request,
+            ObjectProvider<RequestMappingHandlerMapping> handlerMappings
+    ) {
+        try {
+            handlerMappings.getObject().getHandler(request);
+            return false;
+        } catch (HttpRequestMethodNotSupportedException exception) {
+            return true;
+        } catch (Exception exception) {
+            // Only confirmed method mismatches can reach the MVC error handler.
+            return false;
+        }
+    }
+
+    private static boolean hasActiveBranchAccess(Authentication authentication) {
+        if (!(authentication instanceof JwtAuthenticationToken user)) {
+            return false;
+        }
+
+        Jwt token = user.getToken();
+        String role = token.getClaimAsString("role");
+        String tenancyCode = token.getClaimAsString("tenancy_code");
+
+        return ("BRANCH_MANAGER".equals(role) || "BRANCH_STAFF".equals(role))
+                && "ACTIVE".equals(token.getClaimAsString("status"))
+                && "BRANCH".equals(token.getClaimAsString("tenancy_type"))
+                && tenancyCode != null
+                && tenancyCode.startsWith("WH-BR-");
     }
 
     private static boolean hasActiveHqAccess(Authentication authentication) {

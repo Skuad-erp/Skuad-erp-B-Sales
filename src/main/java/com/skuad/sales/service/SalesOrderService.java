@@ -2,6 +2,13 @@ package com.skuad.sales.service;
 
 import com.skuad.sales.client.inventory.InventoryWarehouseClient;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.SupplyWarehouse;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseDetails;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseLookupUnavailableException;
+import com.skuad.sales.client.item.ItemLookupClient;
+import com.skuad.sales.client.item.ItemLookupClient.ItemLookupResponse;
+import com.skuad.sales.client.item.ItemLookupClient.ItemLookupUnavailableException;
+import com.skuad.sales.client.item.ItemLookupClient.LookupItem;
 import com.skuad.sales.dto.*;
 import com.skuad.sales.entity.*;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
@@ -18,12 +25,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 @Profile("postgres")
@@ -35,6 +48,7 @@ public class SalesOrderService {
     private static final int MAX_LOOKBACK_DAYS = 365;
     private static final LocalDate MIN_LIST_DATE = LocalDate.of(1, 1, 1);
     private static final LocalDate MAX_LIST_DATE = LocalDate.of(9999, 12, 31);
+    private static final Pattern CREATE_SKU_PATTERN = Pattern.compile("[A-Z0-9-]{1,50}");
 
     private static final Set<String> HQ_SORTS = Set.of("requestedDate", "totalQuantity", "totalAmount");
     private static final Set<String> BRANCH_SORTS = Set.of("requestedDate", "requestedDeliveryDate");
@@ -49,7 +63,65 @@ public class SalesOrderService {
     private final SalesOrderLineRepository salesOrderLineRepository;
     private final SalesDeliveryRepository salesDeliveryRepository;
     private final Optional<InventoryWarehouseClient> inventoryWarehouseClient;
+    private final Optional<ItemLookupClient> itemLookupClient;
     private final PlatformTransactionManager transactionManager;
+
+    public SalesOrderCreateResponse submitSalesOrder(
+            SalesOrderCreateRequest request, String requestedBy, String branchWarehouseCode
+    ) {
+        if (requestedBy == null || requestedBy.isBlank()
+                || branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
+            throw new AccessDeniedException("발주를 제출할 지점 소속을 확인할 수 없습니다.");
+        }
+
+        LocalDateTime requestedAt = LocalDateTime.now(SEOUL_ZONE);
+        LocalDate today = requestedAt.toLocalDate();
+        LocalDate desiredArrivalDate = request.desiredArrivalDate();
+        if (desiredArrivalDate == null || desiredArrivalDate.isBefore(today)
+                || desiredArrivalDate.isAfter(today.plusDays(60))) {
+            throw new InvalidCreateRequestException("desiredArrivalDate",
+                    "도착 희망일은 오늘부터 60일 뒤까지 선택해 주세요.");
+        }
+
+        List<PreparedCreateLine> lines = prepareCreateLines(request);
+        String fromWarehouseCode = requireActiveSupplyWarehouse(branchWarehouseCode);
+        SalesOrderUrgency urgency = request.urgency() == null
+                ? SalesOrderUrgency.NORMAL
+                : SalesOrderUrgency.valueOf(request.urgency());
+
+        return new TransactionTemplate(transactionManager).execute(transaction -> {
+            long sequence = salesOrderRepository.nextSalesOrderSequence();
+            String soNumber = String.format(Locale.ROOT, "SO-%04d-%04d", today.getYear(), sequence);
+
+            SalesOrder order = salesOrderRepository.save(SalesOrder.builder()
+                    .soNumber(soNumber)
+                    .fromWarehouseCode(fromWarehouseCode)
+                    .toWarehouseCode(branchWarehouseCode)
+                    .urgency(urgency)
+                    .requestedBy(requestedBy)
+                    .requestedAt(requestedAt)
+                    .requestedDeliveryDate(desiredArrivalDate)
+                    .note(request.memo())
+                    .build());
+
+            List<SalesOrderLine> orderLines = new ArrayList<>(lines.size());
+            for (int index = 0; index < lines.size(); index++) {
+                PreparedCreateLine line = lines.get(index);
+                orderLines.add(SalesOrderLine.builder()
+                        .soId(order.getId())
+                        .lineNo(index + 1)
+                        .sku(line.sku())
+                        .nameSnapshot(line.name())
+                        .unitSnapshot(line.unit())
+                        .unitPriceSnapshot(line.unitPrice())
+                        .orderedQuantity(line.quantity())
+                        .build());
+            }
+
+            salesOrderLineRepository.saveAll(orderLines);
+            return new SalesOrderCreateResponse(order.getSoNumber(), order.getStatus());
+        });
+    }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getSalesOrder(String soNumber) {
@@ -252,6 +324,119 @@ public class SalesOrderService {
                 .orElseThrow(() -> new SearchUnavailableException("Inventory 지점명 검색이 설정되지 않았습니다."))
                 .searchBranchWarehouseCodes(search)
                 .toArray(String[]::new);
+    }
+
+    private String requireActiveSupplyWarehouse(String branchWarehouseCode) {
+        WarehouseDetails branch = inventoryWarehouseClient
+                .orElseThrow(() -> new WarehouseLookupUnavailableException("Inventory 창고 조회가 설정되지 않았습니다."))
+                .findByCode(branchWarehouseCode)
+                .orElseThrow(() -> new InvalidCreateRequestException("warehouseCode", "소속 지점 창고를 찾을 수 없습니다."));
+
+        if (!"BRANCH".equals(branch.type()) || !Boolean.TRUE.equals(branch.active())) {
+            throw new InvalidCreateRequestException("warehouseCode", "활성 지점에서만 발주를 제출할 수 있습니다.");
+        }
+
+        SupplyWarehouse supply = branch.supplyWarehouse();
+        if (supply == null || !supply.code().startsWith("WH-HQ-") || !Boolean.TRUE.equals(supply.active())) {
+            throw new InvalidCreateRequestException("warehouseCode", "지점의 활성 담당 본사 창고를 확인해 주세요.");
+        }
+
+        return supply.code();
+    }
+
+    private List<PreparedCreateLine> prepareCreateLines(SalesOrderCreateRequest request) {
+        List<SalesOrderCreateRequest.Line> lines = normalizeCreateLines(request.lines());
+        List<String> skus = lines.stream()
+                .map(SalesOrderCreateRequest.Line::sku)
+                .toList();
+
+        ItemLookupResponse result = itemLookupClient
+                .orElseThrow(() -> new ItemLookupUnavailableException("Item 서비스 조회가 설정되지 않았습니다."))
+                .lookup(skus);
+
+        Set<String> remainingSkus = new HashSet<>(skus);
+        Map<String, LookupItem> itemsBySku = new HashMap<>();
+        for (LookupItem item : result.items()) {
+            if (item == null || item.active() == null || !remainingSkus.remove(item.sku())) {
+                throw new ItemLookupUnavailableException("Item의 부품 조회 응답이 올바르지 않습니다.");
+            }
+            itemsBySku.put(item.sku(), item);
+        }
+        for (String missingSku : result.missingSkus()) {
+            if (!remainingSkus.remove(missingSku)) {
+                throw new ItemLookupUnavailableException("Item의 미등록 부품 응답이 올바르지 않습니다.");
+            }
+        }
+        if (!remainingSkus.isEmpty()) {
+            throw new ItemLookupUnavailableException("Item 응답에 요청한 SKU가 빠져 있습니다.");
+        }
+
+        List<PreparedCreateLine> preparedLines = new ArrayList<>(lines.size());
+        for (int index = 0; index < lines.size(); index++) {
+            SalesOrderCreateRequest.Line line = lines.get(index);
+            LookupItem item = itemsBySku.get(line.sku());
+            String field = "lines[" + index + "].sku";
+
+            if (item == null) {
+                throw new InvalidCreateRequestException(field, "존재하지 않는 부품 코드입니다.");
+            }
+            if (!item.active()) {
+                throw new InvalidCreateRequestException(field, "활성 부품만 발주할 수 있습니다.");
+            }
+            if (item.name() == null || item.name().isBlank() || item.name().length() > 200
+                    || item.unit() == null || item.unit().isBlank() || item.unit().length() > 8
+                    || item.unitPrice() == null || item.unitPrice() < 0) {
+                throw new ItemLookupUnavailableException("Item 응답에 저장할 부품 정보가 올바르지 않습니다.");
+            }
+
+            preparedLines.add(new PreparedCreateLine(
+                    line.sku(), line.quantity(), item.name(), item.unit(), BigDecimal.valueOf(item.unitPrice())
+            ));
+        }
+        return List.copyOf(preparedLines);
+    }
+
+    private record PreparedCreateLine(String sku, int quantity, String name, String unit, BigDecimal unitPrice) {
+    }
+
+    private static List<SalesOrderCreateRequest.Line> normalizeCreateLines(
+            List<SalesOrderCreateRequest.Line> lines
+    ) {
+        Set<String> seenSkus = new HashSet<>();
+        List<SalesOrderCreateRequest.Line> normalizedLines = new ArrayList<>(lines.size());
+
+        for (int index = 0; index < lines.size(); index++) {
+            SalesOrderCreateRequest.Line line = lines.get(index);
+            String sku = normalize(line.sku()).toUpperCase(Locale.ROOT);
+            String field = "lines[" + index + "].sku";
+
+            if (!CREATE_SKU_PATTERN.matcher(sku).matches()) {
+                throw new InvalidCreateRequestException(field,
+                        "부품 코드는 영문자, 숫자, 하이픈으로 1~50자여야 합니다.");
+            }
+
+            if (!seenSkus.add(sku)) {
+                throw new InvalidCreateRequestException(field, "같은 부품은 한 번만 추가해 주세요.");
+            }
+
+            normalizedLines.add(new SalesOrderCreateRequest.Line(sku, line.quantity()));
+        }
+
+        return List.copyOf(normalizedLines);
+    }
+
+    public static class InvalidCreateRequestException extends IllegalArgumentException {
+
+        private final String field;
+
+        public InvalidCreateRequestException(String field, String message) {
+            super(message);
+            this.field = field;
+        }
+
+        public String getField() {
+            return field;
+        }
     }
 
     private static String normalize(String value) {

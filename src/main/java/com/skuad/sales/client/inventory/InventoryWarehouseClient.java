@@ -1,5 +1,6 @@
 package com.skuad.sales.client.inventory;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.skuad.sales.dto.ApiResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -18,12 +19,14 @@ import org.springframework.security.oauth2.client.registration.ClientRegistratio
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.security.oauth2.core.http.converter.OAuth2AccessTokenResponseHttpMessageConverter;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.*;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.function.Function;
 
 @Component
 @Profile("service-auth")
@@ -31,11 +34,19 @@ public class InventoryWarehouseClient {
 
     public static final int MAX_SEARCH_KEYWORD_LENGTH = 50;
 
+    private static final String REGISTRATION_ID = "inventory";
+    private static final String CALLER = "sales";
+
     private static final ParameterizedTypeReference<ApiResponse<InventoryWarehouseSearchResponse>>
             SEARCH_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<ApiResponse<WarehouseDetails>>
+            WAREHOUSE_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<ApiResponse<Void>>
+            ERROR_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
 
     private final RestClient restClient;
     private final AuthorizedClientServiceOAuth2AuthorizedClientManager authorizedClientManager;
+    private final OAuth2AuthorizedClientService authorizedClients;
     private final String inventoryBaseUrl;
 
     public InventoryWarehouseClient(
@@ -43,12 +54,13 @@ public class InventoryWarehouseClient {
             OAuth2AuthorizedClientService authorizedClients,
             @Value("${INVENTORY_BASE_URL:}") String inventoryBaseUrl
     ) {
+        this.authorizedClients = authorizedClients;
         this.inventoryBaseUrl = inventoryBaseUrl.strip();
         HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(2))
+                .connectTimeout(Duration.ofSeconds(3))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(Duration.ofSeconds(3));
+        requestFactory.setReadTimeout(Duration.ofSeconds(5));
         this.restClient = RestClient.builder()
                 .baseUrl(this.inventoryBaseUrl)
                 .requestFactory(requestFactory)
@@ -85,27 +97,118 @@ public class InventoryWarehouseClient {
         }
 
         try {
-            OAuth2AuthorizedClient client = authorizedClientManager.authorize(
-                    OAuth2AuthorizeRequest.withClientRegistrationId("inventory")
-                            .principal("sales")
-                            .build());
-            if (client == null) {
-                throw new SearchUnavailableException("Inventory 서비스 토큰을 사용할 수 없습니다.");
-            }
-
-            ApiResponse<InventoryWarehouseSearchResponse> response = restClient.get()
+            ApiResponse<InventoryWarehouseSearchResponse> response = requestWithTokenRetry(token -> restClient.get()
                     .uri("/internal/inventory/warehouses/search?keyword={keyword}", search)
-                    .headers(headers -> headers.setBearerAuth(client.getAccessToken().getTokenValue()))
+                    .headers(headers -> headers.setBearerAuth(token))
                     .retrieve()
-                    .body(SEARCH_RESPONSE_TYPE);
+                    .body(SEARCH_RESPONSE_TYPE));
 
             if (response == null || !response.success()
                     || response.data() == null || response.data().warehouseCodes() == null) {
                 throw new SearchUnavailableException("Inventory 지점 검색 응답이 올바르지 않습니다.");
             }
             return response.data().warehouseCodes();
-        } catch (OAuth2AuthorizationException | RestClientException | IllegalArgumentException exception) {
+        } catch (OAuth2AuthorizationException | RestClientException
+                 | IllegalArgumentException | IllegalStateException exception) {
             throw new SearchUnavailableException("Inventory 지점 검색 요청에 실패했습니다.", exception);
+        }
+    }
+
+    public Optional<WarehouseDetails> findByCode(String warehouseCode) {
+        if (inventoryBaseUrl.isEmpty()) {
+            throw new WarehouseLookupUnavailableException("Inventory 호출 주소가 설정되지 않았습니다.");
+        }
+
+        String code = warehouseCode.strip().toUpperCase(Locale.ROOT);
+        try {
+            return requestWithTokenRetry(token -> readWarehouse(code, token));
+        } catch (OAuth2AuthorizationException | RestClientException
+                 | IllegalArgumentException | IllegalStateException exception) {
+            throw new WarehouseLookupUnavailableException("Inventory 창고 조회에 실패했습니다.", exception);
+        }
+    }
+
+    private Optional<WarehouseDetails> readWarehouse(String code, String token) {
+        try {
+            ApiResponse<WarehouseDetails> response = restClient.get()
+                    .uri("/internal/inventory/warehouses/{warehouseCode}", code)
+                    .headers(headers -> headers.setBearerAuth(token))
+                    .retrieve()
+                    .body(WAREHOUSE_RESPONSE_TYPE);
+
+            WarehouseDetails warehouse = response == null ? null : response.data();
+            if (response == null || !response.success() || warehouse == null
+                    || !code.equals(warehouse.code()) || warehouse.active() == null
+                    || (!"BRANCH".equals(warehouse.type()) && !"HQ".equals(warehouse.type()))) {
+                throw new WarehouseLookupUnavailableException("Inventory 창고 응답이 올바르지 않습니다.");
+            }
+
+            SupplyWarehouse supply = warehouse.supplyWarehouse();
+            if (supply != null && (supply.code() == null || supply.code().isBlank() || supply.active() == null)) {
+                throw new WarehouseLookupUnavailableException("Inventory 담당 창고 응답이 올바르지 않습니다.");
+            }
+            return Optional.of(warehouse);
+        } catch (HttpClientErrorException.NotFound exception) {
+            if (hasErrorCode(exception, "WAREHOUSE_NOT_FOUND")) {
+                return Optional.empty();
+            }
+            throw exception;
+        }
+    }
+
+    private <T> T requestWithTokenRetry(Function<String, T> request) {
+        String token = inventoryAccessToken();
+        try {
+            return request.apply(token);
+        } catch (HttpClientErrorException.Unauthorized exception) {
+            if (!hasErrorCode(exception, "AUTH_SERVICE_TOKEN_INVALID")) {
+                throw exception;
+            }
+            return request.apply(refreshInventoryAccessToken(token));
+        }
+    }
+
+    private String inventoryAccessToken() {
+        OAuth2AuthorizedClient client = authorizedClientManager.authorize(
+                OAuth2AuthorizeRequest.withClientRegistrationId(REGISTRATION_ID)
+                        .principal(CALLER)
+                        .build());
+        if (client == null) {
+            throw new IllegalStateException("Inventory 서비스 토큰을 사용할 수 없습니다.");
+        }
+        return client.getAccessToken().getTokenValue();
+    }
+
+    private synchronized String refreshInventoryAccessToken(String rejectedToken) {
+        OAuth2AuthorizedClient cached = authorizedClients.loadAuthorizedClient(REGISTRATION_ID, CALLER);
+        if (cached != null && rejectedToken.equals(cached.getAccessToken().getTokenValue())) {
+            authorizedClients.removeAuthorizedClient(REGISTRATION_ID, CALLER);
+        }
+        return inventoryAccessToken();
+    }
+
+    private static boolean hasErrorCode(RestClientResponseException exception, String code) {
+        ApiResponse<Void> response = exception.getResponseBodyAs(ERROR_RESPONSE_TYPE);
+        return response != null && !response.success() && response.error() != null
+                && code.equals(response.error().code());
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record WarehouseDetails(String code, String type, Boolean active, SupplyWarehouse supplyWarehouse) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SupplyWarehouse(String code, Boolean active) {
+    }
+
+    public static class WarehouseLookupUnavailableException extends RuntimeException {
+
+        public WarehouseLookupUnavailableException(String message) {
+            super(message);
+        }
+
+        public WarehouseLookupUnavailableException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 
