@@ -37,6 +37,22 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
     Optional<SalesOrder> findBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
 
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM sales_orders
+                WHERE to_warehouse_code = :warehouseCode
+                  AND status = 'SHIPPED'
+            ) AS "hasShippedOrders",
+            EXISTS (
+                SELECT 1
+                FROM sales_orders
+                WHERE to_warehouse_code = :warehouseCode
+                  AND inventory_change_type = 'SO_SHIP'
+            ) AS "hasUnresolvedShipment"
+            """, nativeQuery = true)
+    BranchShipmentStatus findBranchShipmentStatus(@Param("warehouseCode") String warehouseCode);
+
     @Query(value = "SELECT nextval('sales_order_number_seq')", nativeQuery = true)
     long nextSalesOrderSequence();
 
@@ -195,6 +211,12 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             ORDER BY so.requested_delivery_date ASC, so.so_number ASC
             """, nativeQuery = true)
     List<DelayedDashboardOrderRow> findDelayedDashboardOrders(@Param("today") LocalDate today);
+
+    interface BranchShipmentStatus {
+        boolean getHasShippedOrders();
+
+        boolean getHasUnresolvedShipment();
+    }
 
     interface DashboardCounts {
         long getRequestedCount();
