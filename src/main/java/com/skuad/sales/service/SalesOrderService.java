@@ -123,6 +123,17 @@ public class SalesOrderService {
         });
     }
 
+    @Transactional(readOnly = true)
+    public WarehouseOutboundStatusResponse getWarehouseOutboundStatus(String warehouseCode) {
+        SalesOrderRepository.BranchShipmentStatus shipmentStatus =
+                salesOrderRepository.findBranchShipmentStatus(warehouseCode);
+
+        return new WarehouseOutboundStatusResponse(
+                shipmentStatus.getHasShippedOrders(),
+                shipmentStatus.getHasUnresolvedShipment()
+        );
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getSalesOrder(String soNumber) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
