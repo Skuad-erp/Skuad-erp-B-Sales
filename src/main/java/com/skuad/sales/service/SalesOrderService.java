@@ -181,6 +181,41 @@ public class SalesOrderService {
         return order.getStatus();
     }
 
+    @Transactional
+    public SalesOrderStatus cancelSalesOrder(
+            String soNumber, String canceledBy, String branchWarehouseCode, String role
+    ) {
+        boolean branchManager = "BRANCH_MANAGER".equals(role);
+        boolean branchStaff = "BRANCH_STAFF".equals(role);
+        if ((!branchManager && !branchStaff)
+                || canceledBy == null || canceledBy.isBlank()
+                || branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
+            throw new AccessDeniedException("발주를 취소할 권한이 없습니다.");
+        }
+
+        Optional<SalesOrder> lockedOrder = branchStaff
+                ? salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCodeAndRequestedBy(
+                        soNumber, branchWarehouseCode, canceledBy)
+                : salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode);
+
+        if (branchStaff && lockedOrder.isEmpty()
+                && salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode).isPresent()) {
+            throw new AccessDeniedException("본인이 작성한 발주만 취소할 수 있습니다.");
+        }
+
+        SalesOrder order = lockedOrder.orElseThrow(SalesOrderNotFoundException::new);
+        if (order.getStatus() != SalesOrderStatus.APPROVED) {
+            throw new SalesOrderStatusConflictException("승인 상태의 발주만 취소할 수 있습니다.");
+        }
+
+        if (order.getInventoryChangeType() != null) {
+            throw new SalesOrderStatusConflictException("출고 처리 결과가 확정된 뒤 다시 시도해 주세요.");
+        }
+
+        order.cancel(canceledBy, LocalDateTime.now(SEOUL_ZONE));
+        return order.getStatus();
+    }
+
     @Transactional(readOnly = true)
     public WarehouseOutboundStatusResponse getWarehouseOutboundStatus(String warehouseCode) {
         SalesOrderRepository.BranchShipmentStatus shipmentStatus =

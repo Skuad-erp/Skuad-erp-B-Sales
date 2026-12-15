@@ -146,13 +146,15 @@ class SecurityConfiguration {
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/approve");
         var rejectSalesOrder = PathPatternRequestMatcher.pathPattern(
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/reject");
+        var cancelSalesOrder = PathPatternRequestMatcher.pathPattern(
+                HttpMethod.POST, salesOrdersPath + "/{soNumber}/cancel");
         RequestMatcher unsupportedSalesOrdersMethod = request ->
                 salesOrdersRoute.matches(request) && isUnsupportedMethod(request, handlerMappings);
 
         return http
                 .csrf(csrf -> csrf.ignoringRequestMatchers(
                         dashboardRoute, submitSalesOrder, approveSalesOrder,
-                        rejectSalesOrder, unsupportedSalesOrdersMethod))
+                        rejectSalesOrder, cancelSalesOrder, unsupportedSalesOrdersMethod))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
@@ -160,7 +162,7 @@ class SecurityConfiguration {
                         .requestMatchers(dashboardRoute)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveHqAccess(authentication.get())))
-                        .requestMatchers(submitSalesOrder)
+                        .requestMatchers(submitSalesOrder, cancelSalesOrder)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveBranchAccess(authentication.get())))
                         .requestMatchers(approveSalesOrder, rejectSalesOrder)
