@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
@@ -41,6 +42,8 @@ public class InventoryWarehouseClient {
             SEARCH_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
     private static final ParameterizedTypeReference<ApiResponse<WarehouseDetails>>
             WAREHOUSE_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<ApiResponse<StockAvailability>>
+            STOCK_AVAILABILITY_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
     private static final ParameterizedTypeReference<ApiResponse<Void>>
             ERROR_RESPONSE_TYPE = new ParameterizedTypeReference<>() {};
 
@@ -111,6 +114,36 @@ public class InventoryWarehouseClient {
         } catch (OAuth2AuthorizationException | RestClientException
                  | IllegalArgumentException | IllegalStateException exception) {
             throw new SearchUnavailableException("Inventory 지점 검색 요청에 실패했습니다.", exception);
+        }
+    }
+
+    public StockAvailability getStockAvailability(String warehouseCode, List<String> skus) {
+        if (inventoryBaseUrl.isEmpty()) {
+            throw new StockLookupUnavailableException("Inventory 호출 주소가 설정되지 않았습니다.");
+        }
+
+        try {
+            ApiResponse<StockAvailability> response = requestWithTokenRetry(token -> restClient.post()
+                    .uri("/internal/inventory/stocks/availability")
+                    .headers(headers -> headers.setBearerAuth(token))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new StockAvailabilityRequest(warehouseCode, skus))
+                    .retrieve()
+                    .body(STOCK_AVAILABILITY_RESPONSE_TYPE));
+
+            StockAvailability stock = response == null ? null : response.data();
+            if (response == null || !response.success() || stock == null
+                    || !warehouseCode.equals(stock.warehouseCode()) || stock.warehouseActive() == null
+                    || stock.items() == null || stock.missingSkus() == null
+                    || stock.items().stream().anyMatch(item -> item == null || item.sku() == null
+                            || item.sku().isBlank() || item.availableQuantity() == null
+                            || item.availableQuantity() < 0)) {
+                throw new StockLookupUnavailableException("Inventory 가용재고 응답이 올바르지 않습니다.");
+            }
+            return stock;
+        } catch (OAuth2AuthorizationException | RestClientException
+                 | IllegalArgumentException | IllegalStateException exception) {
+            throw new StockLookupUnavailableException("Inventory 가용재고 조회에 실패했습니다.", exception);
         }
     }
 
@@ -199,6 +232,33 @@ public class InventoryWarehouseClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SupplyWarehouse(String code, Boolean active) {
+    }
+
+    private record StockAvailabilityRequest(String warehouseCode, List<String> skus) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record StockAvailability(
+            String warehouseCode,
+            Boolean warehouseActive,
+            List<StockAvailabilityItem> items,
+            List<String> missingSkus
+    ) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record StockAvailabilityItem(String sku, Integer availableQuantity) {
+    }
+
+    public static class StockLookupUnavailableException extends RuntimeException {
+
+        public StockLookupUnavailableException(String message) {
+            super(message);
+        }
+
+        public StockLookupUnavailableException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     public static class WarehouseLookupUnavailableException extends RuntimeException {

@@ -140,13 +140,19 @@ class SecurityConfiguration {
 
         var dashboardRoute = PathPatternRequestMatcher.pathPattern("/api/sales/dashboard");
         String salesOrdersPath = "/api/sales-orders";
-        var salesOrdersRoute = PathPatternRequestMatcher.pathPattern(salesOrdersPath);
+        var salesOrdersRoute = PathPatternRequestMatcher.pathPattern(salesOrdersPath + "/**");
         var submitSalesOrder = PathPatternRequestMatcher.pathPattern(HttpMethod.POST, salesOrdersPath);
+        var approveSalesOrder = PathPatternRequestMatcher.pathPattern(
+                HttpMethod.POST, salesOrdersPath + "/{soNumber}/approve");
+        var rejectSalesOrder = PathPatternRequestMatcher.pathPattern(
+                HttpMethod.POST, salesOrdersPath + "/{soNumber}/reject");
         RequestMatcher unsupportedSalesOrdersMethod = request ->
                 salesOrdersRoute.matches(request) && isUnsupportedMethod(request, handlerMappings);
 
         return http
-                .csrf(csrf -> csrf.ignoringRequestMatchers(dashboardRoute, submitSalesOrder, unsupportedSalesOrdersMethod))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(
+                        dashboardRoute, submitSalesOrder, approveSalesOrder,
+                        rejectSalesOrder, unsupportedSalesOrdersMethod))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
@@ -157,6 +163,9 @@ class SecurityConfiguration {
                         .requestMatchers(submitSalesOrder)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveBranchAccess(authentication.get())))
+                        .requestMatchers(approveSalesOrder, rejectSalesOrder)
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(hasActiveHqManagementAccess(authentication.get())))
                         .requestMatchers(HttpMethod.GET, salesOrdersPath, "/api/sales-orders/summary")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 authentication.get() instanceof JwtAuthenticationToken user
@@ -221,6 +230,15 @@ class SecurityConfiguration {
                 && "ACTIVE".equals(token.getClaimAsString("status"))
                 && "HQ".equals(token.getClaimAsString("tenancy_type"))
                 && "HQ".equals(token.getClaimAsString("tenancy_code"));
+    }
+
+    private static boolean hasActiveHqManagementAccess(Authentication authentication) {
+        if (!(authentication instanceof JwtAuthenticationToken user) || !hasActiveHqAccess(user)) {
+            return false;
+        }
+
+        String role = user.getToken().getClaimAsString("role");
+        return "ADMIN".equals(role) || "HQ_MANAGER".equals(role);
     }
 
     @Bean

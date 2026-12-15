@@ -2,6 +2,8 @@ package com.skuad.sales.service;
 
 import com.skuad.sales.client.inventory.InventoryWarehouseClient;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockAvailability;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockLookupUnavailableException;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SupplyWarehouse;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseDetails;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseLookupUnavailableException;
@@ -123,6 +125,53 @@ public class SalesOrderService {
         });
     }
 
+    public SalesOrderStatus approveSalesOrder(String soNumber, String approvedBy) {
+        if (approvedBy == null || approvedBy.isBlank()) {
+            throw new AccessDeniedException("승인자를 확인할 수 없습니다.");
+        }
+
+        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
+                .orElseThrow(SalesOrderNotFoundException::new);
+        requireRequested(order, "요청 상태의 발주만 승인할 수 있습니다.");
+
+        List<SalesOrderLine> orderLines =
+                salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
+        if (orderLines.isEmpty() || orderLines.size() > 100) {
+            throw new ApprovalPrerequisiteException("VALIDATION_ERROR",
+                    "승인할 발주에는 품목이 1개 이상 100개 이하여야 합니다.");
+        }
+
+        validateApprovalWarehouses(order);
+        validateApprovalItems(orderLines);
+        validateApprovalStock(order, orderLines);
+
+        return new TransactionTemplate(transactionManager).execute(transaction -> {
+            SalesOrder lockedOrder = salesOrderRepository.findForUpdateBySoNumber(soNumber)
+                    .orElseThrow(SalesOrderNotFoundException::new);
+            requireRequested(lockedOrder, "요청 상태의 발주만 승인할 수 있습니다.");
+
+            lockedOrder.approve(approvedBy, LocalDateTime.now(SEOUL_ZONE));
+            return lockedOrder.getStatus();
+        });
+    }
+
+    @Transactional
+    public SalesOrderStatus rejectSalesOrder(String soNumber, SalesOrderRejectRequest request) {
+        String reasonCode = request.reasonCode();
+        String memo = request.memo();
+
+        if ("OTHER".equals(reasonCode) && (memo == null || memo.isBlank())) {
+            throw new RejectionMemoRequiredException();
+        }
+
+        SalesOrder order = salesOrderRepository.findForUpdateBySoNumber(soNumber)
+                .orElseThrow(SalesOrderNotFoundException::new);
+        requireRequested(order, "요청 상태의 발주만 반려할 수 있습니다.");
+
+        order.reject(reasonCode, memo);
+        return order.getStatus();
+    }
+
     @Transactional(readOnly = true)
     public WarehouseOutboundStatusResponse getWarehouseOutboundStatus(String warehouseCode) {
         SalesOrderRepository.BranchShipmentStatus shipmentStatus =
@@ -138,14 +187,14 @@ public class SalesOrderService {
     public SalesOrderDetailResponse getSalesOrder(String soNumber) {
         SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
                 .orElseThrow(SalesOrderNotFoundException::new);
-        return toDetailResponse(order);
+        return toDetailResponse(order, true);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getBranchSalesOrder(String soNumber, String branchWarehouseCode) {
         SalesOrder order = salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
                 .orElseThrow(SalesOrderNotFoundException::new);
-        return toDetailResponse(order);
+        return toDetailResponse(order, false);
     }
 
     @Transactional(readOnly = true)
@@ -355,32 +404,61 @@ public class SalesOrderService {
         return supply.code();
     }
 
+    private static void requireRequested(SalesOrder order, String message) {
+        if (order.getStatus() != SalesOrderStatus.REQUESTED) {
+            throw new SalesOrderStatusConflictException(message);
+        }
+    }
+
+    private void validateApprovalWarehouses(SalesOrder order) {
+        InventoryWarehouseClient inventory = inventoryWarehouseClient
+                .orElseThrow(() -> new WarehouseLookupUnavailableException("Inventory 창고 조회가 설정되지 않았습니다."));
+
+        requireActiveApprovalWarehouse(inventory, order.getToWarehouseCode(), "BRANCH");
+        requireActiveApprovalWarehouse(inventory, order.getFromWarehouseCode(), "HQ");
+    }
+
+    private void requireActiveApprovalWarehouse(
+            InventoryWarehouseClient inventory, String warehouseCode, String expectedType
+    ) {
+        WarehouseDetails warehouse = inventory.findByCode(warehouseCode)
+                .orElseThrow(() -> new ApprovalPrerequisiteException("WAREHOUSE_NOT_FOUND",
+                        "주문에 지정된 창고를 찾을 수 없습니다."));
+
+        if (!expectedType.equals(warehouse.type())) {
+            throw new ApprovalPrerequisiteException("VALIDATION_ERROR",
+                    "주문에 지정된 창고의 유형을 확인해 주세요.");
+        }
+        if (!Boolean.TRUE.equals(warehouse.active())) {
+            throw new ApprovalWarehouseInactiveException("주문에 지정된 창고가 비활성 상태입니다.");
+        }
+    }
+
+    private void validateApprovalItems(List<SalesOrderLine> orderLines) {
+        List<String> skus = orderLines.stream()
+                .map(SalesOrderLine::getSku)
+                .distinct()
+                .toList();
+        Map<String, LookupItem> itemsBySku = lookupItemsBySku(skus);
+
+        for (String sku : skus) {
+            LookupItem item = itemsBySku.get(sku);
+            if (item == null) {
+                throw new ApprovalPrerequisiteException("ITEM_NOT_FOUND", "존재하지 않는 부품입니다. " + sku);
+            }
+            if (!item.active()) {
+                throw new ApprovalPrerequisiteException("ITEM_INACTIVE", "비활성 부품은 승인할 수 없습니다. " + sku);
+            }
+        }
+    }
+
     private List<PreparedCreateLine> prepareCreateLines(SalesOrderCreateRequest request) {
         List<SalesOrderCreateRequest.Line> lines = normalizeCreateLines(request.lines());
         List<String> skus = lines.stream()
                 .map(SalesOrderCreateRequest.Line::sku)
                 .toList();
 
-        ItemLookupResponse result = itemLookupClient
-                .orElseThrow(() -> new ItemLookupUnavailableException("Item 서비스 조회가 설정되지 않았습니다."))
-                .lookup(skus);
-
-        Set<String> remainingSkus = new HashSet<>(skus);
-        Map<String, LookupItem> itemsBySku = new HashMap<>();
-        for (LookupItem item : result.items()) {
-            if (item == null || item.active() == null || !remainingSkus.remove(item.sku())) {
-                throw new ItemLookupUnavailableException("Item의 부품 조회 응답이 올바르지 않습니다.");
-            }
-            itemsBySku.put(item.sku(), item);
-        }
-        for (String missingSku : result.missingSkus()) {
-            if (!remainingSkus.remove(missingSku)) {
-                throw new ItemLookupUnavailableException("Item의 미등록 부품 응답이 올바르지 않습니다.");
-            }
-        }
-        if (!remainingSkus.isEmpty()) {
-            throw new ItemLookupUnavailableException("Item 응답에 요청한 SKU가 빠져 있습니다.");
-        }
+        Map<String, LookupItem> itemsBySku = lookupItemsBySku(skus);
 
         List<PreparedCreateLine> preparedLines = new ArrayList<>(lines.size());
         for (int index = 0; index < lines.size(); index++) {
@@ -405,6 +483,30 @@ public class SalesOrderService {
             ));
         }
         return List.copyOf(preparedLines);
+    }
+
+    private Map<String, LookupItem> lookupItemsBySku(List<String> skus) {
+        ItemLookupResponse result = itemLookupClient
+                .orElseThrow(() -> new ItemLookupUnavailableException("Item 서비스 조회가 설정되지 않았습니다."))
+                .lookup(skus);
+
+        Set<String> remainingSkus = new HashSet<>(skus);
+        Map<String, LookupItem> itemsBySku = new HashMap<>();
+        for (LookupItem item : result.items()) {
+            if (item == null || item.active() == null || !remainingSkus.remove(item.sku())) {
+                throw new ItemLookupUnavailableException("Item의 부품 조회 응답이 올바르지 않습니다.");
+            }
+            itemsBySku.put(item.sku(), item);
+        }
+        for (String missingSku : result.missingSkus()) {
+            if (!remainingSkus.remove(missingSku)) {
+                throw new ItemLookupUnavailableException("Item의 미등록 부품 응답이 올바르지 않습니다.");
+            }
+        }
+        if (!remainingSkus.isEmpty()) {
+            throw new ItemLookupUnavailableException("Item 응답에 요청한 SKU가 빠져 있습니다.");
+        }
+        return itemsBySku;
     }
 
     private record PreparedCreateLine(String sku, int quantity, String name, String unit, BigDecimal unitPrice) {
@@ -474,10 +576,134 @@ public class SalesOrderService {
         }
     }
 
-    private SalesOrderDetailResponse toDetailResponse(SalesOrder order) {
+    private Map<String, Integer> findAvailableQuantities(
+            String warehouseCode, List<SalesOrderLine> orderLines
+    ) {
+        if (inventoryWarehouseClient.isEmpty() || orderLines.isEmpty()) {
+            return Map.of();
+        }
+
+        return quantitiesBySku(loadStockAvailability(warehouseCode, orderLines));
+    }
+
+    private StockAvailability loadStockAvailability(
+            String warehouseCode, List<SalesOrderLine> orderLines
+    ) {
+        List<String> skus = orderLines.stream()
+                .map(SalesOrderLine::getSku)
+                .distinct()
+                .toList();
+
+        return inventoryWarehouseClient
+                .orElseThrow(() -> new StockLookupUnavailableException("가용재고 조회가 설정되지 않았습니다."))
+                .getStockAvailability(warehouseCode, skus);
+    }
+
+    private static Map<String, Integer> quantitiesBySku(StockAvailability stock) {
+        Map<String, Integer> quantities = new HashMap<>();
+
+        for (var item : stock.items()) {
+            quantities.put(item.sku(), item.availableQuantity());
+        }
+
+        return quantities;
+    }
+
+    private void validateApprovalStock(SalesOrder order, List<SalesOrderLine> orderLines) {
+        StockAvailability stock = loadStockAvailability(order.getFromWarehouseCode(), orderLines);
+
+        if (!Boolean.TRUE.equals(stock.warehouseActive())) {
+            throw new ApprovalWarehouseInactiveException();
+        }
+
+        Map<String, Integer> quantities = quantitiesBySku(stock);
+        List<ApprovalStockShortage> shortages = new ArrayList<>();
+
+        for (SalesOrderLine line : orderLines) {
+            Integer availableQuantity = quantities.get(line.getSku());
+
+            if (availableQuantity == null) {
+                throw new InventoryWarehouseClient.StockLookupUnavailableException("주문 품목의 가용재고를 확인할 수 없습니다.");
+            }
+
+            int requestedQuantity = line.getOrderedQuantity();
+            if (requestedQuantity > availableQuantity) {
+                shortages.add(new ApprovalStockShortage(
+                        line.getSku(), requestedQuantity, availableQuantity));
+            }
+        }
+
+        if (!shortages.isEmpty()) {
+            throw new ApprovalStockInsufficientException(shortages);
+        }
+    }
+
+    public record ApprovalStockShortage(
+            String sku, int requestedQuantity, int availableQuantity
+    ) {
+    }
+
+    public static class ApprovalStockInsufficientException extends RuntimeException {
+
+        private final List<ApprovalStockShortage> items;
+
+        public ApprovalStockInsufficientException(List<ApprovalStockShortage> items) {
+            super("가용재고가 부족한 품목이 있습니다.");
+            this.items = List.copyOf(items);
+        }
+
+        public List<ApprovalStockShortage> getItems() {
+            return items;
+        }
+    }
+
+    public static class ApprovalWarehouseInactiveException extends RuntimeException {
+
+        public ApprovalWarehouseInactiveException() {
+            super("출고 창고가 비활성 상태입니다.");
+        }
+
+        public ApprovalWarehouseInactiveException(String message) {
+            super(message);
+        }
+    }
+
+    public static class SalesOrderStatusConflictException extends RuntimeException {
+
+        public SalesOrderStatusConflictException(String message) {
+            super(message);
+        }
+    }
+
+    public static class RejectionMemoRequiredException extends RuntimeException {
+
+        public RejectionMemoRequiredException() {
+            super("반려 사유가 기타일 때는 메모를 입력해 주세요.");
+        }
+    }
+
+    public static class ApprovalPrerequisiteException extends RuntimeException {
+
+        private final String code;
+
+        public ApprovalPrerequisiteException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String getCode() {
+            return code;
+        }
+    }
+
+    private SalesOrderDetailResponse toDetailResponse(SalesOrder order, boolean includeAvailability) {
         List<SalesOrderLine> orderLines = salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
         Optional<SalesDelivery> delivery = salesDeliveryRepository.findById(order.getId());
         boolean arrivalConfirmed = order.getStatus() == SalesOrderStatus.RECEIVED;
+
+        Map<String, Integer> availableQuantities = includeAvailability
+                ? findAvailableQuantities(order.getFromWarehouseCode(), orderLines)
+                : Map.of();
 
         List<SalesOrderLineResponse> lines = new ArrayList<>();
         BigDecimal totalAmount = BigDecimal.ZERO;
@@ -498,7 +724,7 @@ public class SalesOrderService {
                     orderedQuantity,
                     receivedQuantity,
                     differenceQuantity,
-                    null, // Inventory 연동 전에는 가용재고 미조회
+                    availableQuantities.get(line.getSku()),
                     lineAmount
             ));
             totalAmount = totalAmount.add(lineAmount);

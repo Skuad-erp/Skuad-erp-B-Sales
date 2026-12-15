@@ -94,4 +94,17 @@ public class SalesOrder {
         this.requestedDeliveryDate = requestedDeliveryDate;
         this.note = note;
     }
+
+    public void approve(String approvedBy, LocalDateTime approvedAt) {
+        this.status = SalesOrderStatus.APPROVED;
+        this.approvedBy = approvedBy;
+        this.approvedAt = approvedAt;
+        this.approvedDate = approvedAt.toLocalDate();
+    }
+
+    public void reject(String reasonCode, String memo) {
+        this.status = SalesOrderStatus.REJECTED;
+        this.rejectionReasonCode = reasonCode;
+        this.rejectionNote = memo;
+    }
 }
