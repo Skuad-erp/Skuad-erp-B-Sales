@@ -200,7 +200,7 @@ class SalesOrderServiceTest {
         SalesOrderListRequest request = new SalesOrderListRequest(null, null, null, null);
 
         assertThrows(SearchUnavailableException.class, () -> salesOrderService.listSalesOrders(
-                request, null, null, null, null, "  강남  "));
+                request, null, null, null, null, "  강남  ", false));
         verifyNoInteractions(salesOrderRepository, transactionManager);
     }
 
@@ -228,9 +228,9 @@ class SalesOrderServiceTest {
         when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
 
         salesOrderService.listSalesOrders(new SalesOrderListRequest(null, null, null, null),
-                null, endDate, null, null, null);
+                null, endDate, null, null, null, false);
 
         verify(salesOrderRepository).countListRows(eq(LocalDate.of(2026, 9, 12)), eq(endDate),
-                anyList(), eq(""), eq(true), eq(""), any(String[].class));
+                anyList(), eq(""), eq(true), eq(""), any(String[].class), eq(false), any(LocalDate.class));
     }
 }
