@@ -193,12 +193,8 @@ public class SalesOrderService {
             throw new AccessDeniedException("발주를 취소할 권한이 없습니다.");
         }
 
-        SalesOrder order = salesOrderRepository.findForUpdateBySoNumber(soNumber)
+        SalesOrder order = salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
                 .orElseThrow(SalesOrderNotFoundException::new);
-
-        if (!branchWarehouseCode.equals(order.getToWarehouseCode())) {
-            throw new SalesOrderNotFoundException();
-        }
 
         if (branchStaff && !canceledBy.equals(order.getRequestedBy())) {
             throw new AccessDeniedException("본인이 작성한 발주만 취소할 수 있습니다.");

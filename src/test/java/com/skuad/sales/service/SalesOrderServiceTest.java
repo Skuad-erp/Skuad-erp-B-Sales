@@ -80,6 +80,18 @@ class SalesOrderServiceTest {
     }
 
     @Test
+    void rejectsCancellationWhenOrderIsOutsideTheLockedBranchScope() {
+        String soNumber = "SO-2026-0001";
+        String branchCode = "WH-BR-004";
+        when(salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchCode))
+                .thenReturn(Optional.empty());
+
+        assertThrows(SalesOrderNotFoundException.class,
+                () -> salesOrderService.cancelSalesOrder(soNumber, "BR004", branchCode, "BRANCH_MANAGER"));
+        verify(salesOrderRepository).findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchCode);
+    }
+
+    @Test
     void keepsHeadquartersOrderDetailWhenStockLookupFails() {
         String soNumber = "SO-2026-0001";
         String warehouseCode = "WH-HQ-001";

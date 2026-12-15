@@ -40,6 +40,9 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<SalesOrder> findForUpdateBySoNumber(String soNumber);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<SalesOrder> findForUpdateBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
+
     Optional<SalesOrder> findBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
 
     @Query(value = """
