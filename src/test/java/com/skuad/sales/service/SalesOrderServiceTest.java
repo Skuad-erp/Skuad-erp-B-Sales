@@ -22,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -89,6 +90,22 @@ class SalesOrderServiceTest {
         assertThrows(SalesOrderNotFoundException.class,
                 () -> salesOrderService.cancelSalesOrder(soNumber, "BR004", branchCode, "BRANCH_MANAGER"));
         verify(salesOrderRepository).findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchCode);
+    }
+
+    @Test
+    void rejectsStaffCancellationOfCoworkersOrderUsingAnOwnerScopedLockQuery() {
+        String soNumber = "SO-2026-0001";
+        String branchCode = "WH-BR-001";
+        String employeeNumber = "BR002";
+        when(salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCodeAndRequestedBy(
+                soNumber, branchCode, employeeNumber)).thenReturn(Optional.empty());
+        when(salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchCode))
+                .thenReturn(Optional.of(mock(SalesOrder.class)));
+
+        assertThrows(AccessDeniedException.class,
+                () -> salesOrderService.cancelSalesOrder(soNumber, employeeNumber, branchCode, "BRANCH_STAFF"));
+        verify(salesOrderRepository).findForUpdateBySoNumberAndToWarehouseCodeAndRequestedBy(
+                soNumber, branchCode, employeeNumber);
     }
 
     @Test
