@@ -201,4 +201,19 @@ public class SalesOrderController {
         SalesOrderStatus status = salesOrderService.rejectSalesOrder(soNumber, request);
         return ApiResponse.success(new SalesOrderRejectResponse(soNumber, status));
     }
+
+    @PostMapping("/{soNumber}/cancel")
+    public ApiResponse<SalesOrderCancelResponse> cancelSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+        if (branchWarehouseCode == null) {
+            throw new AccessDeniedException("지점 역할만 발주를 취소할 수 있습니다.");
+        }
+
+        SalesOrderStatus status = salesOrderService.cancelSalesOrder(
+                soNumber, user.getSubject(), branchWarehouseCode, user.getClaimAsString("role"));
+        return ApiResponse.success(new SalesOrderCancelResponse(soNumber, status));
+    }
 }

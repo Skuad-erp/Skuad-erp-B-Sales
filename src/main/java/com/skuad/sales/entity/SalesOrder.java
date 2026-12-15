@@ -107,4 +107,10 @@ public class SalesOrder {
         this.rejectionReasonCode = reasonCode;
         this.rejectionNote = memo;
     }
+
+    public void cancel(String canceledBy, LocalDateTime canceledAt) {
+        this.status = SalesOrderStatus.CANCELED;
+        this.canceledBy = canceledBy;
+        this.canceledAt = canceledAt;
+    }
 }
