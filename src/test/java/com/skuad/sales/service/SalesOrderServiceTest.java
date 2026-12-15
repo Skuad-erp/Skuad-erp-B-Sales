@@ -1,28 +1,45 @@
 package com.skuad.sales.service;
 
+import com.skuad.sales.client.inventory.InventoryWarehouseClient;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockLookupUnavailableException;
+import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseDetails;
+import com.skuad.sales.client.item.ItemLookupClient;
+import com.skuad.sales.client.item.ItemLookupClient.ItemLookupResponse;
+import com.skuad.sales.client.item.ItemLookupClient.LookupItem;
+import com.skuad.sales.dto.SalesOrderDetailResponse;
 import com.skuad.sales.dto.SalesOrderListRequest;
+import com.skuad.sales.entity.SalesOrder;
+import com.skuad.sales.entity.SalesOrderLine;
+import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
+import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -60,6 +77,93 @@ class SalesOrderServiceTest {
 
         assertThrows(SalesOrderNotFoundException.class,
                 () -> salesOrderService.getBranchSalesOrder(soNumber, branchCode));
+    }
+
+    @Test
+    void keepsHeadquartersOrderDetailWhenStockLookupFails() {
+        String soNumber = "SO-2026-0001";
+        String warehouseCode = "WH-HQ-001";
+        String sku = "ENG-OIL-5W30-1L";
+        SalesOrder order = mock(SalesOrder.class);
+        when(order.getId()).thenReturn(1L);
+        when(order.getSoNumber()).thenReturn(soNumber);
+        when(order.getFromWarehouseCode()).thenReturn(warehouseCode);
+        when(order.getStatus()).thenReturn(SalesOrderStatus.REJECTED);
+        when(order.getRejectionReasonCode()).thenReturn("OTHER");
+        when(order.getRejectionNote()).thenReturn("요청을 다시 확인해 주세요.");
+        when(salesOrderRepository.findBySoNumber(soNumber)).thenReturn(Optional.of(order));
+        SalesOrderLine line = SalesOrderLine.builder()
+                .soId(1L)
+                .lineNo(1)
+                .sku(sku)
+                .unitPriceSnapshot(BigDecimal.valueOf(8500))
+                .orderedQuantity(2)
+                .build();
+        when(salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(1L)).thenReturn(List.of(line));
+
+        InventoryWarehouseClient inventoryClient = mock(InventoryWarehouseClient.class);
+        when(inventoryClient.getStockAvailability(warehouseCode, List.of(sku)))
+                .thenThrow(new StockLookupUnavailableException("Inventory 가용재고 조회에 실패했습니다."));
+        TransactionStatus readTransaction = mock(TransactionStatus.class);
+        when(transactionManager.getTransaction(any())).thenReturn(readTransaction);
+        salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
+                salesDeliveryRepository, Optional.of(inventoryClient), Optional.empty(), transactionManager);
+
+        SalesOrderDetailResponse detail = salesOrderService.getSalesOrder(soNumber);
+
+        assertEquals(soNumber, detail.soNumber());
+        assertEquals(SalesOrderStatus.REJECTED, detail.status());
+        assertEquals("OTHER", detail.rejectionReasonCode());
+        assertEquals("요청을 다시 확인해 주세요.", detail.rejectionNote());
+        assertEquals(1, detail.lines().size());
+        assertEquals(sku, detail.lines().get(0).sku());
+        assertNull(detail.lines().get(0).availableQuantity());
+
+        ArgumentCaptor<TransactionDefinition> readDefinition = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder calls = inOrder(transactionManager, inventoryClient);
+        calls.verify(transactionManager).getTransaction(readDefinition.capture());
+        calls.verify(transactionManager).commit(readTransaction);
+        calls.verify(inventoryClient).getStockAvailability(warehouseCode, List.of(sku));
+        assertTrue(readDefinition.getValue().isReadOnly());
+        assertEquals(TransactionDefinition.ISOLATION_REPEATABLE_READ, readDefinition.getValue().getIsolationLevel());
+    }
+
+    @Test
+    void reportsStatusConflictWhenOrderIsRejectedWhileApprovalChecksStock() {
+        String soNumber = "SO-2026-0001";
+        String warehouseCode = "WH-HQ-001";
+        String branchCode = "WH-BR-001";
+        String sku = "ENG-OIL-5W30-1L";
+        SalesOrder requestedOrder = mock(SalesOrder.class);
+        when(requestedOrder.getId()).thenReturn(1L);
+        when(requestedOrder.getStatus()).thenReturn(SalesOrderStatus.REQUESTED);
+        when(requestedOrder.getFromWarehouseCode()).thenReturn(warehouseCode);
+        when(requestedOrder.getToWarehouseCode()).thenReturn(branchCode);
+        SalesOrder rejectedOrder = mock(SalesOrder.class);
+        when(rejectedOrder.getStatus()).thenReturn(SalesOrderStatus.REJECTED);
+        when(salesOrderRepository.findBySoNumber(soNumber))
+                .thenReturn(Optional.of(requestedOrder))
+                .thenReturn(Optional.of(rejectedOrder));
+        SalesOrderLine line = SalesOrderLine.builder().sku(sku).orderedQuantity(2).build();
+        when(salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(1L)).thenReturn(List.of(line));
+
+        InventoryWarehouseClient inventoryClient = mock(InventoryWarehouseClient.class);
+        when(inventoryClient.findByCode(branchCode))
+                .thenReturn(Optional.of(new WarehouseDetails(branchCode, "BRANCH", true, null)));
+        when(inventoryClient.findByCode(warehouseCode))
+                .thenReturn(Optional.of(new WarehouseDetails(warehouseCode, "HQ", true, null)));
+        when(inventoryClient.getStockAvailability(warehouseCode, List.of(sku)))
+                .thenThrow(new StockLookupUnavailableException("Inventory 가용재고 조회에 실패했습니다."));
+        ItemLookupClient itemClient = mock(ItemLookupClient.class);
+        when(itemClient.lookup(List.of(sku)))
+                .thenReturn(new ItemLookupResponse(List.of(new LookupItem(sku, "엔진오일", "EA", 8500, true)),
+                        List.of()));
+        salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
+                salesDeliveryRepository, Optional.of(inventoryClient), Optional.of(itemClient), transactionManager);
+
+        assertThrows(SalesOrderStatusConflictException.class,
+                () -> salesOrderService.approveSalesOrder(soNumber, "HQ001"));
+        verifyNoInteractions(transactionManager);
     }
 
     @Test

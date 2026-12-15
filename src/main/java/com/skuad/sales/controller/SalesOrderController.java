@@ -54,6 +54,15 @@ public class SalesOrderController {
                 salesOrderService.submitSalesOrder(request, user.getSubject(), branchWarehouseCode));
     }
 
+    @PostMapping("/{soNumber}/approve")
+    public ApiResponse<SalesOrderApprovalResponse> approveSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        SalesOrderStatus status = salesOrderService.approveSalesOrder(soNumber, user.getSubject());
+        return ApiResponse.success(new SalesOrderApprovalResponse(soNumber, status));
+    }
+
     @GetMapping
     public ApiResponse<PageResponse<SalesOrderListItemResponse>> listSalesOrders(
             @Valid @ModelAttribute SalesOrderListRequest request,
@@ -182,5 +191,14 @@ public class SalesOrderController {
 
     private static ApiResponse<Void> validationFailure(Map<String, String> details) {
         return ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.", details);
+    }
+
+    @PostMapping("/{soNumber}/reject")
+    public ApiResponse<SalesOrderRejectResponse> rejectSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderRejectRequest request
+    ) {
+        SalesOrderStatus status = salesOrderService.rejectSalesOrder(soNumber, request);
+        return ApiResponse.success(new SalesOrderRejectResponse(soNumber, status));
     }
 }
