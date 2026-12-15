@@ -16,6 +16,7 @@ import com.skuad.sales.entity.*;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,7 @@ import java.util.regex.Pattern;
 @Service
 @Profile("postgres")
 @RequiredArgsConstructor
+@Slf4j
 public class SalesOrderService {
 
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
@@ -583,7 +585,13 @@ public class SalesOrderService {
             return Map.of();
         }
 
-        return quantitiesBySku(loadStockAvailability(warehouseCode, orderLines));
+        try {
+            return quantitiesBySku(loadStockAvailability(warehouseCode, orderLines));
+        } catch (StockLookupUnavailableException exception) {
+            log.warn("발주 상세의 가용재고를 조회하지 못했습니다. warehouseCode={}, reason={}",
+                    warehouseCode, exception.getMessage());
+            return Map.of();
+        }
     }
 
     private StockAvailability loadStockAvailability(
