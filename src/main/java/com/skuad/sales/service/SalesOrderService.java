@@ -132,25 +132,32 @@ public class SalesOrderService {
             throw new AccessDeniedException("승인자를 확인할 수 없습니다.");
         }
 
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
-                .orElseThrow(SalesOrderNotFoundException::new);
-        requireRequested(order, "요청 상태의 발주만 승인할 수 있습니다.");
+        String conflictMessage = "요청 상태의 발주만 승인할 수 있습니다.";
+        SalesOrder order = findSalesOrder(soNumber);
+        requireRequested(order, conflictMessage);
 
         List<SalesOrderLine> orderLines =
                 salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
-        if (orderLines.isEmpty() || orderLines.size() > 100) {
-            throw new ApprovalPrerequisiteException("VALIDATION_ERROR",
-                    "승인할 발주에는 품목이 1개 이상 100개 이하여야 합니다.");
-        }
 
-        validateApprovalWarehouses(order);
-        validateApprovalItems(orderLines);
-        validateApprovalStock(order, orderLines);
+        try {
+            if (orderLines.isEmpty() || orderLines.size() > 100) {
+                throw new ApprovalPrerequisiteException("VALIDATION_ERROR",
+                        "승인할 발주에는 품목이 1개 이상 100개 이하여야 합니다.");
+            }
+            validateApprovalWarehouses(order);
+            validateApprovalItems(orderLines);
+            validateApprovalStock(order, orderLines);
+        } catch (ApprovalPrerequisiteException | ApprovalWarehouseInactiveException
+                 | ApprovalStockInsufficientException | WarehouseLookupUnavailableException
+                 | ItemLookupUnavailableException | StockLookupUnavailableException exception) {
+            requireRequested(findSalesOrder(soNumber), conflictMessage);
+            throw exception;
+        }
 
         return new TransactionTemplate(transactionManager).execute(transaction -> {
             SalesOrder lockedOrder = salesOrderRepository.findForUpdateBySoNumber(soNumber)
                     .orElseThrow(SalesOrderNotFoundException::new);
-            requireRequested(lockedOrder, "요청 상태의 발주만 승인할 수 있습니다.");
+            requireRequested(lockedOrder, conflictMessage);
 
             lockedOrder.approve(approvedBy, LocalDateTime.now(SEOUL_ZONE));
             return lockedOrder.getStatus();
@@ -185,18 +192,22 @@ public class SalesOrderService {
         );
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getSalesOrder(String soNumber) {
-        SalesOrder order = salesOrderRepository.findBySoNumber(soNumber)
-                .orElseThrow(SalesOrderNotFoundException::new);
-        return toDetailResponse(order, true);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setReadOnly(true);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        SalesOrderDetail detail = transaction.execute(status -> readOrderDetail(findSalesOrder(soNumber)));
+
+        Map<String, Integer> availableQuantities =
+                findAvailableQuantities(detail.order().getFromWarehouseCode(), detail.lines());
+        return toDetailResponse(detail, availableQuantities);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SalesOrderDetailResponse getBranchSalesOrder(String soNumber, String branchWarehouseCode) {
         SalesOrder order = salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
                 .orElseThrow(SalesOrderNotFoundException::new);
-        return toDetailResponse(order, false);
+        return toDetailResponse(readOrderDetail(order), Map.of());
     }
 
     @Transactional(readOnly = true)
@@ -404,6 +415,11 @@ public class SalesOrderService {
         }
 
         return supply.code();
+    }
+
+    private SalesOrder findSalesOrder(String soNumber) {
+        return salesOrderRepository.findBySoNumber(soNumber)
+                .orElseThrow(SalesOrderNotFoundException::new);
     }
 
     private static void requireRequested(SalesOrder order, String message) {
@@ -704,19 +720,23 @@ public class SalesOrderService {
         }
     }
 
-    private SalesOrderDetailResponse toDetailResponse(SalesOrder order, boolean includeAvailability) {
+    private SalesOrderDetail readOrderDetail(SalesOrder order) {
         List<SalesOrderLine> orderLines = salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
         Optional<SalesDelivery> delivery = salesDeliveryRepository.findById(order.getId());
-        boolean arrivalConfirmed = order.getStatus() == SalesOrderStatus.RECEIVED;
+        return new SalesOrderDetail(order, orderLines, delivery);
+    }
 
-        Map<String, Integer> availableQuantities = includeAvailability
-                ? findAvailableQuantities(order.getFromWarehouseCode(), orderLines)
-                : Map.of();
+    private SalesOrderDetailResponse toDetailResponse(
+            SalesOrderDetail detail, Map<String, Integer> availableQuantities
+    ) {
+        SalesOrder order = detail.order();
+        Optional<SalesDelivery> delivery = detail.delivery();
+        boolean arrivalConfirmed = order.getStatus() == SalesOrderStatus.RECEIVED;
 
         List<SalesOrderLineResponse> lines = new ArrayList<>();
         BigDecimal totalAmount = BigDecimal.ZERO;
 
-        for (SalesOrderLine line : orderLines) {
+        for (SalesOrderLine line : detail.lines()) {
             int orderedQuantity = line.getOrderedQuantity();
             BigDecimal unitPrice = line.getUnitPriceSnapshot();
             BigDecimal lineAmount = unitPrice.multiply(BigDecimal.valueOf(orderedQuantity));
@@ -767,5 +787,10 @@ public class SalesOrderService {
                 totalAmount,
                 lines
         );
+    }
+
+    private record SalesOrderDetail(
+            SalesOrder order, List<SalesOrderLine> lines, Optional<SalesDelivery> delivery
+    ) {
     }
 }
