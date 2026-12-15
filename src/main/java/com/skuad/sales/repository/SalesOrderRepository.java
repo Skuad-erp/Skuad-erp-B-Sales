@@ -13,11 +13,19 @@ import java.util.Optional;
 
 public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
+    String DELAYED_ORDER_CONDITION = """
+            so.status IN ('REQUESTED', 'APPROVED', 'SHIPPED')
+              AND so.requested_delivery_date < :today
+            """;
+
     String LIST_FILTER = """
             FROM sales_orders so
             WHERE so.requested_date BETWEEN :startDate AND :endDate
               AND so.status IN (:statuses)
               AND (:warehouseCode = '' OR so.to_warehouse_code = :warehouseCode)
+              AND (NOT :delayed OR (
+            """ + DELAYED_ORDER_CONDITION + """
+              ))
               AND (
                   :keyword = ''
                   OR strpos(lower(so.so_number), lower(:keyword)) > 0
@@ -130,6 +138,8 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             @Param("includeWarehouseInSearch") boolean includeWarehouseInSearch,
             @Param("keyword") String keyword,
             @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes,
+            @Param("delayed") boolean delayed,
+            @Param("today") LocalDate today,
             @Param("sort") String sort,
             @Param("direction") String direction,
             @Param("pageSize") int pageSize,
@@ -144,7 +154,9 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             @Param("warehouseCode") String warehouseCode,
             @Param("includeWarehouseInSearch") boolean includeWarehouseInSearch,
             @Param("keyword") String keyword,
-            @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes
+            @Param("matchingWarehouseCodes") String[] matchingWarehouseCodes,
+            @Param("delayed") boolean delayed,
+            @Param("today") LocalDate today
     );
     @Query(value = """
             SELECT count(*) AS "totalCount",
@@ -152,17 +164,17 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                    count(*) FILTER (WHERE so.status = 'APPROVED') AS "approvedCount",
                    count(*) FILTER (WHERE so.status = 'SHIPPED') AS "shippedCount",
                    count(*) FILTER (
-                       WHERE so.status IN ('REQUESTED', 'APPROVED', 'SHIPPED')
-                         AND so.requested_delivery_date < :endDate
+                       WHERE
+            """ + DELAYED_ORDER_CONDITION + """
                    ) AS "delayedCount"
             FROM sales_orders so
-            WHERE so.requested_date BETWEEN :startDate AND :endDate
+            WHERE so.requested_date BETWEEN :startDate AND :today
               AND so.status NOT IN ('CANCELED', 'REJECTED')
               AND (:warehouseCode = '' OR so.to_warehouse_code = :warehouseCode)
             """, nativeQuery = true)
     SalesOrderSummaryRow findSummary(
             @Param("startDate") LocalDate startDate,
-            @Param("endDate") LocalDate endDate,
+            @Param("today") LocalDate today,
             @Param("warehouseCode") String warehouseCode
     );
 

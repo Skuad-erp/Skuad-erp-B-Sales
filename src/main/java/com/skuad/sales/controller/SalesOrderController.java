@@ -73,6 +73,7 @@ public class SalesOrderController {
             @RequestParam(name = "statuses", required = false) List<SalesOrderStatus> statuses,
             @RequestParam(name = "warehouseCode", required = false) String warehouseCode,
             @RequestParam(name = "keyword", required = false) String keyword,
+            @RequestParam(name = "delayed", defaultValue = "false") boolean delayed,
             @AuthenticationPrincipal Jwt user
     ) {
         String branchWarehouseCode = resolveBranchWarehouseCode(user);
@@ -83,11 +84,11 @@ public class SalesOrderController {
 
         if (branchWarehouseCode == null) {
             return ApiResponse.success(salesOrderService.listSalesOrders(
-                    request, startDate, endDate, statuses, warehouseCode, keyword));
+                    request, startDate, endDate, statuses, warehouseCode, keyword, delayed));
         }
 
         return ApiResponse.success(salesOrderService.listBranchSalesOrders(
-                request, startDate, endDate, statuses, branchWarehouseCode, keyword));
+                request, startDate, endDate, statuses, branchWarehouseCode, keyword, delayed));
     }
 
     @GetMapping("/summary")

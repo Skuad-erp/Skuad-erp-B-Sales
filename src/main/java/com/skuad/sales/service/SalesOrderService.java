@@ -333,10 +333,11 @@ public class SalesOrderService {
             LocalDate endDate,
             List<SalesOrderStatus> statuses,
             String warehouseCode,
-            String keyword
+            String keyword,
+            boolean delayed
     ) {
         return findList(request, startDate, endDate, statuses,
-                normalize(warehouseCode), keyword, HQ_SORTS, true);
+                normalize(warehouseCode), keyword, HQ_SORTS, true, delayed);
     }
 
     public PageResponse<SalesOrderListItemResponse> listBranchSalesOrders(
@@ -345,13 +346,14 @@ public class SalesOrderService {
             LocalDate endDate,
             List<SalesOrderStatus> statuses,
             String branchWarehouseCode,
-            String keyword
+            String keyword,
+            boolean delayed
     ) {
         if (branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
             throw new AccessDeniedException("지점 소속을 확인할 수 없습니다.");
         }
         return findList(request, startDate, endDate, statuses,
-                branchWarehouseCode, keyword, BRANCH_SORTS, false);
+                branchWarehouseCode, keyword, BRANCH_SORTS, false, delayed);
     }
 
     private PageResponse<SalesOrderListItemResponse> findList(
@@ -362,12 +364,14 @@ public class SalesOrderService {
             String warehouseCode,
             String keyword,
             Set<String> allowedSorts,
-            boolean includeWarehouseInSearch
+            boolean includeWarehouseInSearch,
+            boolean delayed
     ) {
         validateDate("startDate", startDate);
         validateDate("endDate", endDate);
 
-        LocalDate end = endDate == null ? LocalDate.now(SEOUL_ZONE) : endDate;
+        LocalDate today = LocalDate.now(SEOUL_ZONE);
+        LocalDate end = endDate == null ? today : endDate;
         LocalDate requestedStart = startDate == null ? end.minusDays(DEFAULT_PERIOD_DAYS - 1L) : startDate;
         LocalDate start = requestedStart.isBefore(MIN_LIST_DATE) ? MIN_LIST_DATE : requestedStart;
         String rangeField = endDate == null ? "startDate" : "endDate";
@@ -397,7 +401,8 @@ public class SalesOrderService {
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         return transaction.execute(status -> {
             long totalCount = salesOrderRepository.countListRows(
-                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes);
+                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
+                    delayed, today);
             int totalPages = Math.toIntExact(totalCount / pageSize + (totalCount % pageSize == 0 ? 0 : 1));
             if (offset >= totalCount) {
                 return new PageResponse<>(List.of(), totalCount, totalPages);
@@ -405,7 +410,7 @@ public class SalesOrderService {
 
             List<SalesOrderListRow> rows = salesOrderRepository.findListRows(
                     start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
-                    sort, request.direction(), pageSize, offset);
+                    delayed, today, sort, request.direction(), pageSize, offset);
             List<SalesOrderListItemResponse> items = rows.stream()
                     .map(row -> new SalesOrderListItemResponse(
                             row.getSoNumber(),
