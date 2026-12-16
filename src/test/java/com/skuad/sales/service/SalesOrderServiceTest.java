@@ -64,11 +64,14 @@ class SalesOrderServiceTest {
 
     private SalesOrderService salesOrderService;
 
+    @Mock
+    private ShipmentDraftProgressRepository shipmentDraftProgressRepository;
+
     @BeforeEach
     void setUp() {
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
                 salesDeliveryRepository, Optional.empty(), Optional.empty(), transactionManager,
-                Optional.empty(), JsonMapper.builder().build());
+                Optional.empty(), JsonMapper.builder().build(), shipmentDraftProgressRepository);
     }
 
     @Test
@@ -139,7 +142,7 @@ class SalesOrderServiceTest {
         when(transactionManager.getTransaction(any())).thenReturn(readTransaction);
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
                 salesDeliveryRepository, Optional.of(inventoryClient), Optional.empty(), transactionManager,
-                Optional.empty(), JsonMapper.builder().build());
+                Optional.empty(), JsonMapper.builder().build(), shipmentDraftProgressRepository);
 
         SalesOrderDetailResponse detail = salesOrderService.getSalesOrder(soNumber);
 
@@ -192,7 +195,7 @@ class SalesOrderServiceTest {
                         List.of()));
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
                 salesDeliveryRepository, Optional.of(inventoryClient), Optional.of(itemClient), transactionManager,
-                Optional.empty(), JsonMapper.builder().build());
+                Optional.empty(), JsonMapper.builder().build(), shipmentDraftProgressRepository);
 
         assertThrows(SalesOrderStatusConflictException.class,
                 () -> salesOrderService.approveSalesOrder(soNumber, "HQ001"));

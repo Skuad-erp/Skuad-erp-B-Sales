@@ -83,6 +83,7 @@ public class SalesOrderService {
     private final PlatformTransactionManager transactionManager;
     private final Optional<InventoryStockChangeClient> inventoryStockChangeClient;
     private final JsonMapper jsonMapper;
+    private final ShipmentDraftProgressRepository shipmentDraftProgressRepository;
     private final Set<String> activeShipmentOrders = ConcurrentHashMap.newKeySet();
 
     @Value("${SALES_SHIPMENT_START_ENABLED:true}")
@@ -379,6 +380,7 @@ public class SalesOrderService {
                 if (!current.requestJson().equals(order.getInventoryRequest())) {
                     order.saveShipmentProgress(current.requestJson());
                 }
+                shipmentDraftProgressRepository.markRetryStarted(order.getId());
                 return;
             }
             order.saveShipmentProgress(jsonMapper.writeValueAsString(current.withAttempt(attemptId)));
@@ -487,7 +489,7 @@ public class SalesOrderService {
         return transaction.execute(status -> {
             SalesOrder order = salesOrderRepository.findForUpdateBySoNumber(firstRequest.orderNo())
                     .orElseThrow(SalesOrderNotFoundException::new);
-            requireSameShipmentProgress(order, prepared);
+            ShipmentProgress progress = requireSameShipmentProgress(order, prepared);
 
             SalesDelivery delivery = salesDeliveryRepository.findById(order.getId())
                     .orElseGet(() -> new SalesDelivery(order.getId()));
@@ -508,6 +510,9 @@ public class SalesOrderService {
             );
             salesDeliveryRepository.save(delivery);
 
+            if (progress.legacyUncertain()) {
+                shipmentDraftProgressRepository.clearRetryStarted(order.getId());
+            }
             order.completeShipment();
             return order.getStatus();
         });

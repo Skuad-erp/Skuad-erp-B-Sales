@@ -13,6 +13,7 @@ import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.repository.SalesDeliveryRepository;
 import com.skuad.sales.repository.SalesOrderLineRepository;
 import com.skuad.sales.repository.SalesOrderRepository;
+import com.skuad.sales.repository.ShipmentDraftProgressRepository;
 import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,8 @@ class SalesOrderShipmentTest {
     private PlatformTransactionManager transactions;
     @Mock
     private InventoryStockChangeClient inventory;
+    @Mock
+    private ShipmentDraftProgressRepository draftProgress;
 
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private SalesOrder order;
@@ -186,6 +189,7 @@ class SalesOrderShipmentTest {
         when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(requestJson)).thenReturn(() -> {
             assertEquals(requestJson, order.getInventoryRequest());
+            verify(draftProgress).markRetryStarted(ORDER_ID);
             throw rejection;
         });
 
@@ -222,6 +226,7 @@ class SalesOrderShipmentTest {
         when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(firstRequestJson)).thenReturn(() -> {
             assertEquals(firstRequestJson, order.getInventoryRequest());
+            verify(draftProgress).markRetryStarted(ORDER_ID);
             throw rejection;
         });
 
@@ -236,7 +241,7 @@ class SalesOrderShipmentTest {
 
     private SalesOrderService newService() {
         return new SalesOrderService(orders, lines, deliveries, Optional.empty(), Optional.empty(),
-                transactions, Optional.of(inventory), jsonMapper);
+                transactions, Optional.of(inventory), jsonMapper, draftProgress);
     }
 
     private void givenNewShipmentLines() {

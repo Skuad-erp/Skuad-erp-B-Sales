@@ -8,7 +8,6 @@ import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -37,9 +36,6 @@ class FlywayConfiguration {
             }
 
             withShipmentDraft(flyway).migrate();
-            // JSONB now tracks attempts. The old constraint can block closing a legacy shipment.
-            new JdbcTemplate(flyway.getConfiguration().getDataSource()).execute(
-                    "ALTER TABLE sales_orders DROP CONSTRAINT IF EXISTS ck_sales_orders_shipment_retry");
         };
     }
 
