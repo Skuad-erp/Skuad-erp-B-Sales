@@ -72,20 +72,41 @@ PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니�
 
 출고 초안의 `R__add_shipment_retry_started.sql` 이력이 없는 DB는 기존 스키마를 사용합니다. 초안 이력이 있는 DB에서는 기존 체크섬과 제약을 보존합니다. 미확정 출고를 넘겨받을 때는 원본 JSON 형식을 보존하고, 재전송 전에 초안도 확인하는 재시도 표시를 주문 행 잠금 안에서 저장합니다.
 
-1. 이미지 교체 전에 Gateway나 프록시에서 `POST /api/sales-orders/{soNumber}/ship` 유입을 막고, 이미 수락한 요청이 끝날 때까지 기다립니다. Sales에 직접 접근하는 경로도 함께 막습니다. 초안 이미지를 포함한 전환에서는 이 유입 차단을 먼저 적용합니다.
-2. 미확정 출고를 복구할 때는 새 버전만 남긴 상태에서 모든 Sales 인스턴스를 `SALES_SHIPMENT_START_ENABLED=false`로 설정합니다. 이 모드의 출고 경로를 통해 기존 요청만 재시도합니다. `NOT_APPLIED`는 조회 시점의 결과이므로 진행 정보를 보존합니다.
-3. 이미지 교체 직전에 출고 유입을 다시 차단하고 이미 수락한 재시도가 끝날 때까지 기다립니다. 애플리케이션이 사용하는 Sales DB의 호스트·포트·DB 이름·사용자를 각각 `PGHOST`·`PGPORT`·`PGDATABASE`·`PGUSER`에 설정합니다. 아래 검사에서 종료 코드가 0일 때만 이미지 전환을 진행하고, 전환이 끝날 때까지 유입 차단을 유지합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
+### 미확정 출고를 복구할 버전으로 전환
+
+1. Gateway 또는 프록시에서 `POST /api/sales-orders/{soNumber}/ship` 유입과 Sales에 직접 POST하는 경로를 차단합니다. 현재 버전이 이미 수락한 요청이 끝날 때까지 기다립니다.
+2. 미확정 출고가 남아 있어도 현재 버전을 정지하고, 복구 가능한 버전의 모든 인스턴스를 `SALES_SHIPMENT_START_ENABLED=false`로 실행합니다. 복구 모드가 적용된 뒤 출고 경로를 열면 기존 요청만 재시도할 수 있습니다. `NOT_APPLIED`는 조회 시점의 결과이므로 진행 정보를 보존합니다.
+3. 복구가 끝난 뒤 이 버전에서 신규 출고를 다시 받으려면 모든 인스턴스를 `SALES_SHIPMENT_START_ENABLED=true`로 실행합니다.
+
+### 출고 복구 기능이 없는 이미지로 롤백
+
+1. 복구 가능한 버전에서 미확정 출고 처리를 마칩니다. 이미지 교체 직전에 출고 유입을 다시 차단하고 이미 수락한 재시도가 끝날 때까지 기다립니다.
+2. Sales가 사용하는 호스트·포트·DB 이름·사용자를 각각 `PGHOST`·`PGPORT`·`PGDATABASE`·`PGUSER`에 설정합니다. `SALES_DB_SCHEMA`에는 Sales JDBC 연결에서 아래 조회로 확인한 스키마 이름을 지정합니다. 팀 기본값은 `public`입니다.
+
+   ```sql
+   SELECT table_schema.nspname AS sales_db_schema
+   FROM pg_catalog.pg_class AS table_info
+   JOIN pg_catalog.pg_namespace AS table_schema ON table_schema.oid = table_info.relnamespace
+   WHERE table_info.oid = pg_catalog.to_regclass('sales_orders');
+   ```
+
+3. 아래 검사에서 종료 코드가 0일 때만 이전 이미지로 전환합니다. 전환이 끝날 때까지 출고 유입 차단을 유지합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
 
 ```bash
-psql --set=ON_ERROR_STOP=1 \
+psql -X --set=ON_ERROR_STOP=1 --set=sales_schema="${SALES_DB_SCHEMA:?Sales DB schema}" \
   --host="${PGHOST:?Sales DB host}" --port="${PGPORT:?Sales DB port}" \
   --dbname="${PGDATABASE:?Sales DB name}" --username="${PGUSER:?Sales DB user}" <<'SQL'
+BEGIN READ ONLY;
+SELECT EXISTS (
+    SELECT 1 FROM :"sales_schema".sales_orders WHERE inventory_change_type = 'SO_SHIP'
+) AS has_pending_shipments \gset
+\if :has_pending_shipments
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM sales_orders WHERE inventory_change_type = 'SO_SHIP') THEN
-        RAISE EXCEPTION 'Unresolved Sales shipments';
-    END IF;
+    RAISE EXCEPTION 'Unresolved Sales shipments';
 END
 $$;
+\endif
+COMMIT;
 SQL
 ```
