@@ -374,6 +374,13 @@ public class SalesOrderService {
             ShipmentProgress current = startNewShipment
                     ? prepared.progress()
                     : requireSameShipmentProgress(order, prepared);
+            if (current.legacyUncertain()) {
+                // A draft instance can only recover shipments stored as the original Inventory request.
+                if (!current.requestJson().equals(order.getInventoryRequest())) {
+                    order.saveShipmentProgress(current.requestJson());
+                }
+                return;
+            }
             order.saveShipmentProgress(jsonMapper.writeValueAsString(current.withAttempt(attemptId)));
         });
         return attemptId;
@@ -384,8 +391,13 @@ public class SalesOrderService {
     ) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
             SalesOrder order = lockApprovedShipmentOrder(prepared.firstRequest().orderNo());
-            ShipmentProgress remaining = requireSameShipmentProgress(order, prepared).withoutAttempt(attemptId);
-            if (!remaining.legacyUncertain() && remaining.pendingAttempts().isEmpty()) {
+            ShipmentProgress current = requireSameShipmentProgress(order, prepared);
+            if (current.legacyUncertain()) {
+                return false;
+            }
+
+            ShipmentProgress remaining = current.withoutAttempt(attemptId);
+            if (remaining.pendingAttempts().isEmpty()) {
                 order.clearShipmentRequest();
                 return true;
             }

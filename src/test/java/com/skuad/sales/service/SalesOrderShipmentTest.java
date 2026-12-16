@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
@@ -186,6 +185,7 @@ class SalesOrderShipmentTest {
         StockChangeRejectedException rejection = stockInsufficient();
         when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(requestJson)).thenReturn(() -> {
+            assertEquals(requestJson, order.getInventoryRequest());
             throw rejection;
         });
 
@@ -195,10 +195,7 @@ class SalesOrderShipmentTest {
         assertSame(rejection, failure.getCause());
         assertEquals(SalesOrderStatus.APPROVED, order.getStatus());
         assertEquals(SalesOrder.SHIPMENT_CHANGE_TYPE, order.getInventoryChangeType());
-        StoredShipment progress = shipmentProgress();
-        assertEquals(requestJson, progress.requestJson());
-        assertTrue(progress.legacyUncertain());
-        assertTrue(progress.pendingAttempts().isEmpty());
+        assertEquals(requestJson, order.getInventoryRequest());
         verifyNoInteractions(deliveries);
     }
 
@@ -224,6 +221,7 @@ class SalesOrderShipmentTest {
         StockChangeRejectedException rejection = stockInsufficient();
         when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(firstRequestJson)).thenReturn(() -> {
+            assertEquals(firstRequestJson, order.getInventoryRequest());
             throw rejection;
         });
 
@@ -231,7 +229,7 @@ class SalesOrderShipmentTest {
                 () -> service.shipSalesOrder(ORDER_NUMBER, request, RETRY_ACTOR));
 
         assertSame(rejection, failure.getCause());
-        assertEquals(firstRequestJson, shipmentProgress().requestJson());
+        assertEquals(firstRequestJson, order.getInventoryRequest());
         verify(inventory).prepareChange(firstRequestJson);
         verifyNoInteractions(deliveries);
     }
