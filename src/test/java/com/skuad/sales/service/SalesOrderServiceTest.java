@@ -26,6 +26,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -66,7 +67,8 @@ class SalesOrderServiceTest {
     @BeforeEach
     void setUp() {
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
-                salesDeliveryRepository, Optional.empty(), Optional.empty(), transactionManager);
+                salesDeliveryRepository, Optional.empty(), Optional.empty(), transactionManager,
+                Optional.empty(), JsonMapper.builder().build());
     }
 
     @Test
@@ -136,7 +138,8 @@ class SalesOrderServiceTest {
         TransactionStatus readTransaction = mock(TransactionStatus.class);
         when(transactionManager.getTransaction(any())).thenReturn(readTransaction);
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
-                salesDeliveryRepository, Optional.of(inventoryClient), Optional.empty(), transactionManager);
+                salesDeliveryRepository, Optional.of(inventoryClient), Optional.empty(), transactionManager,
+                Optional.empty(), JsonMapper.builder().build());
 
         SalesOrderDetailResponse detail = salesOrderService.getSalesOrder(soNumber);
 
@@ -188,7 +191,8 @@ class SalesOrderServiceTest {
                 .thenReturn(new ItemLookupResponse(List.of(new LookupItem(sku, "엔진오일", "EA", 8500, true)),
                         List.of()));
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
-                salesDeliveryRepository, Optional.of(inventoryClient), Optional.of(itemClient), transactionManager);
+                salesDeliveryRepository, Optional.of(inventoryClient), Optional.of(itemClient), transactionManager,
+                Optional.empty(), JsonMapper.builder().build());
 
         assertThrows(SalesOrderStatusConflictException.class,
                 () -> salesOrderService.approveSalesOrder(soNumber, "HQ001"));

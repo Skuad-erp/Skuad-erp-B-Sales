@@ -14,6 +14,8 @@ import java.time.LocalDateTime;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class SalesOrder {
 
+    public static final String SHIPMENT_CHANGE_TYPE = "SO_SHIP";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -75,6 +77,9 @@ public class SalesOrder {
     @Column(name = "inventory_request", columnDefinition = "jsonb")
     private String inventoryRequest;
 
+    @Column(name = "shipment_retry_started", nullable = false)
+    private boolean shipmentRetryStarted;
+
     @Column(length = 500)
     private String note;
 
@@ -112,5 +117,26 @@ public class SalesOrder {
         this.status = SalesOrderStatus.CANCELED;
         this.canceledBy = canceledBy;
         this.canceledAt = canceledAt;
+    }
+
+    public void startShipment(String requestJson) {
+        this.inventoryChangeType = SHIPMENT_CHANGE_TYPE;
+        this.inventoryRequest = requestJson;
+        this.shipmentRetryStarted = false;
+    }
+
+    public void markShipmentRetryStarted() {
+        this.shipmentRetryStarted = true;
+    }
+
+    public void clearShipmentRequest() {
+        this.inventoryChangeType = null;
+        this.inventoryRequest = null;
+        this.shipmentRetryStarted = false;
+    }
+
+    public void completeShipment() {
+        this.status = SalesOrderStatus.SHIPPED;
+        clearShipmentRequest();
     }
 }

@@ -39,4 +39,18 @@ public class SalesDelivery {
 
     @Column(name = "arrival_difference_note", length = 500)
     private String arrivalDifferenceNote;
+
+    public SalesDelivery(Long soId) {
+        this.soId = soId;
+    }
+
+    public void recordShipment(
+            String shippedBy,
+            LocalDate shippedDate,
+            LocalDateTime shippedAt
+    ) {
+        this.shippedBy = shippedBy;
+        this.shippedDate = shippedDate;
+        this.shippedAt = shippedAt;
+    }
 }

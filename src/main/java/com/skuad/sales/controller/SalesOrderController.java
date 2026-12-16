@@ -1,5 +1,6 @@
 package com.skuad.sales.controller;
 
+import com.skuad.sales.client.inventory.InventoryStockChangeRequest.Actor;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
 import com.skuad.sales.dto.*;
 import com.skuad.sales.entity.SalesOrderStatus;
@@ -61,6 +62,17 @@ public class SalesOrderController {
     ) {
         SalesOrderStatus status = salesOrderService.approveSalesOrder(soNumber, user.getSubject());
         return ApiResponse.success(new SalesOrderApprovalResponse(soNumber, status));
+    }
+
+    @PostMapping("/{soNumber}/ship")
+    public ApiResponse<SalesOrderShipResponse> shipSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderShipRequest request,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        Actor actor = new Actor(user.getSubject(), user.getClaimAsString("name"));
+        SalesOrderStatus status = salesOrderService.shipSalesOrder(soNumber, request, actor);
+        return ApiResponse.success(new SalesOrderShipResponse(soNumber, status));
     }
 
     @GetMapping

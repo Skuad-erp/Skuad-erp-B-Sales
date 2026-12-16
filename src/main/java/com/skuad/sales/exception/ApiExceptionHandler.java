@@ -1,5 +1,7 @@
 package com.skuad.sales.exception;
 
+import com.skuad.sales.client.inventory.InventoryStockChangeClient.StockChangeRejectedException;
+import com.skuad.sales.client.inventory.InventoryStockChangeClient.StockChangeUnavailableException;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockLookupUnavailableException;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseLookupUnavailableException;
 import com.skuad.sales.client.item.ItemLookupClient.ItemLookupUnavailableException;
@@ -7,6 +9,7 @@ import com.skuad.sales.dto.ApiResponse;
 import com.skuad.sales.service.SalesOrderService;
 import com.skuad.sales.service.SalesOrderService.ApprovalPrerequisiteException;
 import com.skuad.sales.service.SalesOrderService.InvalidCreateRequestException;
+import com.skuad.sales.service.SalesOrderService.InvalidShipmentRequestException;
 import com.skuad.sales.service.SalesOrderService.RejectionMemoRequiredException;
 import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +20,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 @RestControllerAdvice
@@ -34,6 +39,13 @@ public class ApiExceptionHandler {
                 ));
     }
 
+    @ExceptionHandler(InvalidShipmentRequestException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidShipmentRequest(InvalidShipmentRequestException exception) {
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.",
+                        Map.of("shippedDate", exception.getMessage())));
+    }
+
     @ExceptionHandler(ItemLookupUnavailableException.class)
     public ResponseEntity<ApiResponse<Void>> handleItemLookupUnavailable() {
         return dependencyUnavailable("item", "부품 정보를 확인할 수 없습니다.");
@@ -47,6 +59,58 @@ public class ApiExceptionHandler {
     @ExceptionHandler(StockLookupUnavailableException.class)
     public ResponseEntity<ApiResponse<Void>> handleStockLookupUnavailable() {
         return dependencyUnavailable("inventory", "가용재고를 확인할 수 없습니다.");
+    }
+
+    @ExceptionHandler(StockChangeRejectedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleStockChangeRejected(StockChangeRejectedException exception) {
+        ApiResponse.ErrorBody error = exception.getError();
+        int status = exception.getHttpStatus();
+        String code = error.code();
+
+        if (status == 409 && "STOCK_INSUFFICIENT".equals(code)) {
+            String message = error.message() == null || error.message().isBlank()
+                    ? "가용재고가 부족한 품목이 있습니다."
+                    : error.message();
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.failure(code, message, Map.of("items", shipmentShortages(error.details()))));
+        }
+
+        boolean businessRejection = switch (status) {
+            case 400 -> "WAREHOUSE_INACTIVE".equals(code) || "WAREHOUSE_TYPE_MISMATCH".equals(code)
+                    || "VALIDATION_ERROR".equals(code);
+            case 404 -> "WAREHOUSE_NOT_FOUND".equals(code) || "ITEM_NOT_FOUND".equals(code);
+            case 422 -> "STOCK_CHANGE_KEY_MISMATCH".equals(code);
+            default -> false;
+        };
+        if (businessRejection) {
+            return ResponseEntity.status(status).body(ApiResponse.failure(code, error.message(), error.details()));
+        }
+
+        return handleStockChangeUnavailable();
+    }
+
+    @ExceptionHandler(StockChangeUnavailableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleStockChangeUnavailable() {
+        return dependencyUnavailable("inventory", "출고 재고 반영 결과를 확인할 수 없습니다.");
+    }
+
+    private static List<Map<String, Object>> shipmentShortages(Object details) {
+        if (!(details instanceof Map<?, ?> fields) || !(fields.get("lines") instanceof List<?> lines)) {
+            return List.of();
+        }
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Object entry : lines) {
+            if (entry instanceof Map<?, ?> line
+                    && line.get("sku") instanceof String sku && !sku.isBlank()
+                    && line.get("requestedQuantity") instanceof Integer requestedQuantity
+                    && line.get("currentQuantity") instanceof Integer currentQuantity
+                    && currentQuantity >= 0 && requestedQuantity > currentQuantity) {
+                items.add(Map.of("sku", sku, "requestedQuantity", requestedQuantity,
+                        "availableQuantity", currentQuantity));
+            }
+        }
+        return items;
     }
 
     @ExceptionHandler(SalesOrderService.ApprovalStockInsufficientException.class)

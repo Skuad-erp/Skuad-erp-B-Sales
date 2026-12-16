@@ -23,6 +23,7 @@ import org.springframework.web.client.RestClientException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 public final class ServiceAuthenticatedClient {
 
@@ -75,7 +76,22 @@ public final class ServiceAuthenticatedClient {
             Function<RestClient, RequestHeadersSpec<?>> requestFactory,
             ExchangeFunction<T> responseReader
     ) {
+        return exchange(requestFactory, responseReader, authorize());
+    }
+
+    public <T> Supplier<T> prepareExchange(
+            Function<RestClient, RequestHeadersSpec<?>> requestFactory,
+            ExchangeFunction<T> responseReader
+    ) {
         OAuth2AuthorizedClient client = authorize();
+        return () -> exchange(requestFactory, responseReader, client);
+    }
+
+    private <T> T exchange(
+            Function<RestClient, RequestHeadersSpec<?>> requestFactory,
+            ExchangeFunction<T> responseReader,
+            OAuth2AuthorizedClient client
+    ) {
         OAuth2AuthorizedClient replacement;
         try {
             return exchangeOnce(requestFactory, responseReader, client);
