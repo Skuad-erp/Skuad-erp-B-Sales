@@ -23,6 +23,7 @@ import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -83,6 +84,9 @@ public class SalesOrderService {
     private final Optional<InventoryStockChangeClient> inventoryStockChangeClient;
     private final JsonMapper jsonMapper;
     private final Set<String> activeShipmentOrders = ConcurrentHashMap.newKeySet();
+
+    @Value("${SALES_SHIPMENT_START_ENABLED:true}")
+    private boolean shipmentStartEnabled = true;
 
     public SalesOrderCreateResponse submitSalesOrder(
             SalesOrderCreateRequest request, String requestedBy, String branchWarehouseCode
@@ -283,6 +287,10 @@ public class SalesOrderService {
                             "최초 출고일(%s)과 같은 날짜를 입력해 주세요.".formatted(firstRequest.businessDate()));
                 }
                 return new PreparedShipment(firstRequest, progress, true);
+            }
+
+            if (!shipmentStartEnabled) {
+                throw new SalesOrderStatusConflictException("신규 출고가 일시 중지되었습니다.");
             }
 
             List<SalesOrderLine> orderLines =

@@ -13,6 +13,7 @@ import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.repository.SalesDeliveryRepository;
 import com.skuad.sales.repository.SalesOrderLineRepository;
 import com.skuad.sales.repository.SalesOrderRepository;
+import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -198,6 +199,40 @@ class SalesOrderShipmentTest {
         assertEquals(requestJson, progress.requestJson());
         assertTrue(progress.legacyUncertain());
         assertTrue(progress.pendingAttempts().isEmpty());
+        verifyNoInteractions(deliveries);
+    }
+
+    @Test
+    void recoveryOnlyModeBlocksNewShipmentAndAllowsReplayOfSavedBody() throws ReflectiveOperationException {
+        var shipmentStartEnabled = SalesOrderService.class.getDeclaredField("shipmentStartEnabled");
+        shipmentStartEnabled.setAccessible(true);
+        shipmentStartEnabled.setBoolean(service, false);
+
+        var request = new SalesOrderShipRequest(SHIPPED_DATE);
+        assertThrows(SalesOrderStatusConflictException.class,
+                () -> service.shipSalesOrder(ORDER_NUMBER, request, FIRST_ACTOR));
+        assertEquals(SalesOrderStatus.APPROVED, order.getStatus());
+        assertNull(order.getInventoryChangeType());
+        assertNull(order.getInventoryRequest());
+        verifyNoInteractions(inventory);
+
+        String firstRequestJson = jsonMapper.writeValueAsString(new InventoryStockChangeRequest(
+                SalesOrder.SHIPMENT_CHANGE_TYPE, ORDER_NUMBER, order.getFromWarehouseCode(),
+                order.getToWarehouseCode(), SHIPPED_DATE, FIRST_ACTOR,
+                List.of(new InventoryStockChangeRequest.Line(1, SKU, 10))));
+        order.saveShipmentProgress(firstRequestJson);
+        StockChangeRejectedException rejection = stockInsufficient();
+        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
+        when(inventory.prepareChange(firstRequestJson)).thenReturn(() -> {
+            throw rejection;
+        });
+
+        StockChangeUnavailableException failure = assertThrows(StockChangeUnavailableException.class,
+                () -> service.shipSalesOrder(ORDER_NUMBER, request, RETRY_ACTOR));
+
+        assertSame(rejection, failure.getCause());
+        assertEquals(firstRequestJson, shipmentProgress().requestJson());
+        verify(inventory).prepareChange(firstRequestJson);
         verifyNoInteractions(deliveries);
     }
 
