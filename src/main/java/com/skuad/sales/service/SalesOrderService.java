@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -254,10 +255,6 @@ public class SalesOrderService {
             } catch (StockChangeRejectedException rejection) {
                 if (isShipmentKeyMismatch(rejection)) {
                     logShipmentKeyMismatch(client, prepared.firstRequest());
-                    throw rejection;
-                }
-                if (prepared.alreadyPending()) {
-                    throw new StockChangeUnavailableException("이전 출고 결과를 아직 확인할 수 없습니다.", rejection);
                 }
                 throw rejection;
             }
@@ -278,19 +275,22 @@ public class SalesOrderService {
                     throw new SalesOrderStatusConflictException("다른 재고 처리가 진행 중인 발주입니다.");
                 }
 
+                ShipmentProgress progress = readShipmentProgress(requestJson);
                 InventoryStockChangeRequest firstRequest =
-                        jsonMapper.readValue(requestJson, InventoryStockChangeRequest.class);
+                        jsonMapper.readValue(progress.requestJson(), InventoryStockChangeRequest.class);
                 if (!shippedDate.equals(firstRequest.businessDate())) {
                     throw new SalesOrderStatusConflictException(
                             "최초 출고일(%s)과 같은 날짜를 입력해 주세요.".formatted(firstRequest.businessDate()));
                 }
-                return new PreparedShipment(firstRequest, requestJson, true);
+                return new PreparedShipment(firstRequest, progress, true);
             }
 
             List<SalesOrderLine> orderLines =
                     salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
             InventoryStockChangeRequest firstRequest = createShipmentStockRequest(order, shippedDate, orderLines, actor);
-            return new PreparedShipment(firstRequest, jsonMapper.writeValueAsString(firstRequest), false);
+            ShipmentProgress progress = new ShipmentProgress(
+                    jsonMapper.writeValueAsString(firstRequest), UUID.randomUUID().toString(), Set.of(), false);
+            return new PreparedShipment(firstRequest, progress, false);
         });
     }
 
@@ -306,25 +306,15 @@ public class SalesOrderService {
             }
         }
 
-        Supplier<InventoryStockChangeResponse> sendShipment = client.prepareChange(prepared.requestJson());
-        if (prepared.alreadyPending()) {
-            markShipmentRetryStarted(transaction, firstRequest);
-        } else {
-            transaction.executeWithoutResult(status -> {
-                SalesOrder order = lockApprovedShipmentOrder(firstRequest.orderNo());
-                if (order.getInventoryChangeType() != null) {
-                    throw new SalesOrderStatusConflictException("이미 진행 중인 출고 요청이 있습니다.");
-                }
-                order.startShipment(prepared.requestJson());
-            });
-        }
+        Supplier<InventoryStockChangeResponse> sendShipment = client.prepareChange(prepared.progress().requestJson());
+        String attemptId = recordShipmentAttempt(transaction, prepared, !prepared.alreadyPending());
 
         InventoryStockChangeResponse result;
         try {
             result = sendShipment.get();
         } catch (StockChangeRejectedException rejection) {
-            if (!prepared.alreadyPending() && isDefinitiveShipmentRejection(rejection)
-                    && !clearRejectedShipment(transaction, firstRequest)) {
+            if (isDefinitiveShipmentRejection(rejection)
+                    && !recordRejectedShipmentAttempt(transaction, prepared, attemptId)) {
                 throw new StockChangeUnavailableException("이전 출고 결과를 아직 확인할 수 없습니다.", rejection);
             }
             throw rejection;
@@ -337,7 +327,7 @@ public class SalesOrderService {
             throw failure;
         }
 
-        return finishShipment(firstRequest, result);
+        return finishShipment(prepared, result);
     }
 
     private SalesOrderStatus finishRecoveredShipment(
@@ -345,11 +335,12 @@ public class SalesOrderService {
             InventoryStockChangeResponse lookupResult
     ) {
         validateShipmentResult(prepared.firstRequest(), lookupResult);
-        markShipmentRetryStarted(transaction, prepared.firstRequest());
+        Supplier<InventoryStockChangeResponse> sendShipment = client.prepareChange(prepared.progress().requestJson());
+        recordShipmentAttempt(transaction, prepared, false);
 
         InventoryStockChangeResponse replay;
         try {
-            replay = client.change(prepared.requestJson());
+            replay = sendShipment.get();
         } catch (StockChangeRejectedException rejection) {
             if (isShipmentKeyMismatch(rejection)) {
                 throw rejection;
@@ -360,30 +351,38 @@ public class SalesOrderService {
         if (!Boolean.TRUE.equals(replay.replayed())) {
             throw new StockChangeUnavailableException("Inventory 최초 출고 처리를 확인할 수 없습니다.");
         }
-        return finishShipment(prepared.firstRequest(), replay);
+        return finishShipment(prepared, replay);
     }
 
-    private void markShipmentRetryStarted(
-            TransactionTemplate transaction, InventoryStockChangeRequest firstRequest
+    private String recordShipmentAttempt(
+            TransactionTemplate transaction, PreparedShipment prepared, boolean startNewShipment
     ) {
+        String attemptId = UUID.randomUUID().toString();
         transaction.executeWithoutResult(status -> {
-            SalesOrder order = lockApprovedShipmentOrder(firstRequest.orderNo());
-            requireSameShipmentRequest(order, firstRequest);
-            order.markShipmentRetryStarted();
+            SalesOrder order = lockApprovedShipmentOrder(prepared.firstRequest().orderNo());
+            if (startNewShipment && order.getInventoryChangeType() != null) {
+                throw new SalesOrderStatusConflictException("이미 진행 중인 출고 요청이 있습니다.");
+            }
+            ShipmentProgress current = startNewShipment
+                    ? prepared.progress()
+                    : requireSameShipmentProgress(order, prepared);
+            order.saveShipmentProgress(jsonMapper.writeValueAsString(current.withAttempt(attemptId)));
         });
+        return attemptId;
     }
 
-    private boolean clearRejectedShipment(
-            TransactionTemplate transaction, InventoryStockChangeRequest firstRequest
+    private boolean recordRejectedShipmentAttempt(
+            TransactionTemplate transaction, PreparedShipment prepared, String attemptId
     ) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
-            SalesOrder order = lockApprovedShipmentOrder(firstRequest.orderNo());
-            requireSameShipmentRequest(order, firstRequest);
-            if (order.isShipmentRetryStarted()) {
-                return false;
+            SalesOrder order = lockApprovedShipmentOrder(prepared.firstRequest().orderNo());
+            ShipmentProgress remaining = requireSameShipmentProgress(order, prepared).withoutAttempt(attemptId);
+            if (!remaining.legacyUncertain() && remaining.pendingAttempts().isEmpty()) {
+                order.clearShipmentRequest();
+                return true;
             }
-            order.clearShipmentRequest();
-            return true;
+            order.saveShipmentProgress(jsonMapper.writeValueAsString(remaining));
+            return false;
         }));
     }
 
@@ -425,22 +424,50 @@ public class SalesOrderService {
 
     private record PreparedShipment(
             InventoryStockChangeRequest firstRequest,
-            String requestJson,
+            ShipmentProgress progress,
             boolean alreadyPending
     ) {
     }
 
+    private record ShipmentProgress(
+            String requestJson, String generation, Set<String> pendingAttempts, boolean legacyUncertain
+    ) {
+        private ShipmentProgress withAttempt(String attemptId) {
+            Set<String> attempts = new HashSet<>(pendingAttempts);
+            attempts.add(attemptId);
+            return new ShipmentProgress(requestJson, generation, Set.copyOf(attempts), legacyUncertain);
+        }
+
+        private ShipmentProgress withoutAttempt(String attemptId) {
+            Set<String> attempts = new HashSet<>(pendingAttempts);
+            if (!attempts.remove(attemptId)) {
+                throw new SalesOrderStatusConflictException("출고 시도 정보가 변경되었습니다.");
+            }
+            return new ShipmentProgress(requestJson, generation, Set.copyOf(attempts), legacyUncertain);
+        }
+    }
+
+    private ShipmentProgress readShipmentProgress(String savedJson) {
+        var document = jsonMapper.readTree(savedJson);
+        if (document.has("requestJson")) {
+            return jsonMapper.treeToValue(document, ShipmentProgress.class);
+        }
+        // 도입 전에 저장한 본문은 어떤 전송이 종료됐는지 확인할 수 없다.
+        return new ShipmentProgress(savedJson, "legacy", Set.of(), true);
+    }
+
     private SalesOrderStatus finishShipment(
-            InventoryStockChangeRequest firstRequest,
+            PreparedShipment prepared,
             InventoryStockChangeResponse result
     ) {
+        InventoryStockChangeRequest firstRequest = prepared.firstRequest();
         validateShipmentResult(firstRequest, result);
 
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         return transaction.execute(status -> {
             SalesOrder order = salesOrderRepository.findForUpdateBySoNumber(firstRequest.orderNo())
                     .orElseThrow(SalesOrderNotFoundException::new);
-            requireSameShipmentRequest(order, firstRequest);
+            requireSameShipmentProgress(order, prepared);
 
             SalesDelivery delivery = salesDeliveryRepository.findById(order.getId())
                     .orElseGet(() -> new SalesDelivery(order.getId()));
@@ -466,17 +493,21 @@ public class SalesOrderService {
         });
     }
 
-    private void requireSameShipmentRequest(
-            SalesOrder order, InventoryStockChangeRequest firstRequest
-    ) {
+    private ShipmentProgress requireSameShipmentProgress(SalesOrder order, PreparedShipment prepared) {
         String savedRequestJson = order.getInventoryRequest();
 
         if (order.getStatus() != SalesOrderStatus.APPROVED
                 || !SalesOrder.SHIPMENT_CHANGE_TYPE.equals(order.getInventoryChangeType())
-                || savedRequestJson == null
-                || !firstRequest.equals(jsonMapper.readValue(savedRequestJson, InventoryStockChangeRequest.class))) {
+                || savedRequestJson == null) {
             throw new SalesOrderStatusConflictException("출고 진행 정보가 변경되었습니다.");
         }
+
+        ShipmentProgress current = readShipmentProgress(savedRequestJson);
+        if (!prepared.progress().generation().equals(current.generation())
+                || !prepared.progress().requestJson().equals(current.requestJson())) {
+            throw new SalesOrderStatusConflictException("출고 진행 정보가 변경되었습니다.");
+        }
+        return current;
     }
 
     private static void validateShipmentResult(

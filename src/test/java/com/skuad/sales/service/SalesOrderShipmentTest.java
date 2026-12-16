@@ -52,6 +52,8 @@ class SalesOrderShipmentTest {
             new InventoryStockChangeRequest.Actor("HQ001", "출고 담당자");
     private static final InventoryStockChangeRequest.Actor RETRY_ACTOR =
             new InventoryStockChangeRequest.Actor("HQ002", "재시도 담당자");
+    private static final InventoryStockChangeResultResponse NOT_APPLIED =
+            new InventoryStockChangeResultResponse(InventoryStockChangeResultResponse.Status.NOT_APPLIED, null);
 
     @Mock
     private SalesOrderRepository orders;
@@ -64,6 +66,7 @@ class SalesOrderShipmentTest {
     @Mock
     private InventoryStockChangeClient inventory;
 
+    private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private SalesOrder order;
     private SalesOrderService service;
 
@@ -83,19 +86,17 @@ class SalesOrderShipmentTest {
         id.set(order, ORDER_ID);
 
         when(orders.findForUpdateBySoNumber(ORDER_NUMBER)).thenReturn(Optional.of(order));
-        when(lines.findAllBySoIdOrderByLineNoAsc(ORDER_ID)).thenReturn(List.of(
-                new SalesOrderLine(ORDER_ID, 1, SKU, "브레이크 패드 전륜", "SET", BigDecimal.valueOf(38500), 10)));
         when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
-        service = new SalesOrderService(orders, lines, deliveries, Optional.empty(), Optional.empty(),
-                transactions, Optional.of(inventory), JsonMapper.builder().build());
+        service = newService();
     }
 
     @Test
     void firstStockInsufficientRejectionClearsProgressAndPreservesInventoryError() {
+        givenNewShipmentLines();
         StockChangeRejectedException rejection = stockInsufficient();
         when(inventory.prepareChange(anyString())).thenReturn(() -> {
             assertEquals(SalesOrder.SHIPMENT_CHANGE_TYPE, order.getInventoryChangeType());
-            assertNotNull(order.getInventoryRequest());
+            assertEquals(1, shipmentProgress().pendingAttempts().size());
             throw rejection;
         });
 
@@ -111,20 +112,23 @@ class SalesOrderShipmentTest {
 
     @Test
     void retryStockInsufficientRejectionKeepsUnresolvedFirstSnapshot() {
+        givenNewShipmentLines();
         StockChangeUnavailableException timeout = new StockChangeUnavailableException("Inventory 응답 지연");
         StockChangeRejectedException rejection = stockInsufficient();
-        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(
-                new InventoryStockChangeResultResponse(InventoryStockChangeResultResponse.Status.NOT_APPLIED, null));
+        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(anyString())).thenReturn(() -> {
             throw timeout;
         }).thenReturn(() -> {
+            assertEquals(2, shipmentProgress().pendingAttempts().size());
             throw rejection;
         });
 
         assertThrows(StockChangeUnavailableException.class,
                 () -> service.shipSalesOrder(ORDER_NUMBER, new SalesOrderShipRequest(SHIPPED_DATE), FIRST_ACTOR));
-        String firstRequestJson = order.getInventoryRequest();
-        assertNotNull(firstRequestJson);
+        StoredShipment firstProgress = shipmentProgress();
+        assertEquals(1, firstProgress.pendingAttempts().size());
+        assertEquals(FIRST_ACTOR,
+                jsonMapper.readValue(firstProgress.requestJson(), InventoryStockChangeRequest.class).actor());
         assertEquals(SalesOrder.SHIPMENT_CHANGE_TYPE, order.getInventoryChangeType());
 
         StockChangeUnavailableException failure = assertThrows(StockChangeUnavailableException.class,
@@ -133,37 +137,93 @@ class SalesOrderShipmentTest {
         assertSame(rejection, failure.getCause());
         assertEquals(SalesOrderStatus.APPROVED, order.getStatus());
         assertEquals(SalesOrder.SHIPMENT_CHANGE_TYPE, order.getInventoryChangeType());
-        assertEquals(firstRequestJson, order.getInventoryRequest());
-        assertTrue(order.isShipmentRetryStarted());
-        verify(inventory, times(2)).prepareChange(firstRequestJson);
+        assertEquals(firstProgress, shipmentProgress());
+        verify(inventory, times(2)).prepareChange(firstProgress.requestJson());
         verify(inventory, times(2)).findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE);
         verifyNoInteractions(deliveries);
     }
 
     @Test
-    void firstStockInsufficientRejectionKeepsProgressWhenAnotherWorkerHasClaimedReplay() {
-        StockChangeRejectedException rejection = stockInsufficient();
+    void clearsProgressAfterBothWorkersConfirmTheirShipmentAttemptsWereRejected() {
+        givenNewShipmentLines();
+        SalesOrderService secondService = newService();
+        StockChangeRejectedException firstRejection = stockInsufficient();
+        StockChangeRejectedException secondRejection = stockInsufficient();
+        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
         when(inventory.prepareChange(anyString())).thenReturn(() -> {
-            assertNotNull(order.getInventoryRequest());
-            order.markShipmentRetryStarted();
+            StoredShipment firstProgress = shipmentProgress();
+            assertEquals(1, firstProgress.pendingAttempts().size());
+            StockChangeUnavailableException retryFailure = assertThrows(StockChangeUnavailableException.class,
+                    () -> secondService.shipSalesOrder(
+                            ORDER_NUMBER, new SalesOrderShipRequest(SHIPPED_DATE), RETRY_ACTOR));
+            assertSame(secondRejection, retryFailure.getCause());
+            assertEquals(firstProgress, shipmentProgress());
+            verify(inventory, times(2)).prepareChange(firstProgress.requestJson());
+            throw firstRejection;
+        }).thenReturn(() -> {
+            assertEquals(2, shipmentProgress().pendingAttempts().size());
+            throw secondRejection;
+        });
+
+        StockChangeRejectedException failure = assertThrows(StockChangeRejectedException.class,
+                () -> service.shipSalesOrder(ORDER_NUMBER, new SalesOrderShipRequest(SHIPPED_DATE), FIRST_ACTOR));
+
+        assertSame(firstRejection, failure);
+        assertEquals(SalesOrderStatus.APPROVED, order.getStatus());
+        assertNull(order.getInventoryChangeType());
+        assertNull(order.getInventoryRequest());
+        verifyNoInteractions(deliveries);
+    }
+
+    @Test
+    void retryRejectionKeepsShipmentFromLegacyRawRequestUnresolved() {
+        String requestJson = jsonMapper.writeValueAsString(new InventoryStockChangeRequest(
+                SalesOrder.SHIPMENT_CHANGE_TYPE, ORDER_NUMBER, order.getFromWarehouseCode(),
+                order.getToWarehouseCode(), SHIPPED_DATE, FIRST_ACTOR,
+                List.of(new InventoryStockChangeRequest.Line(1, SKU, 10))));
+        order.saveShipmentProgress(requestJson);
+        StockChangeRejectedException rejection = stockInsufficient();
+        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED);
+        when(inventory.prepareChange(requestJson)).thenReturn(() -> {
             throw rejection;
         });
 
         StockChangeUnavailableException failure = assertThrows(StockChangeUnavailableException.class,
-                () -> service.shipSalesOrder(ORDER_NUMBER, new SalesOrderShipRequest(SHIPPED_DATE), FIRST_ACTOR));
+                () -> service.shipSalesOrder(ORDER_NUMBER, new SalesOrderShipRequest(SHIPPED_DATE), RETRY_ACTOR));
 
         assertSame(rejection, failure.getCause());
         assertEquals(SalesOrderStatus.APPROVED, order.getStatus());
         assertEquals(SalesOrder.SHIPMENT_CHANGE_TYPE, order.getInventoryChangeType());
-        assertNotNull(order.getInventoryRequest());
-        assertTrue(order.isShipmentRetryStarted());
-        verify(inventory).prepareChange(order.getInventoryRequest());
+        StoredShipment progress = shipmentProgress();
+        assertEquals(requestJson, progress.requestJson());
+        assertTrue(progress.legacyUncertain());
+        assertTrue(progress.pendingAttempts().isEmpty());
         verifyNoInteractions(deliveries);
+    }
+
+    private SalesOrderService newService() {
+        return new SalesOrderService(orders, lines, deliveries, Optional.empty(), Optional.empty(),
+                transactions, Optional.of(inventory), jsonMapper);
+    }
+
+    private void givenNewShipmentLines() {
+        when(lines.findAllBySoIdOrderByLineNoAsc(ORDER_ID)).thenReturn(List.of(
+                new SalesOrderLine(ORDER_ID, 1, SKU, "브레이크 패드 전륜", "SET", BigDecimal.valueOf(38500), 10)));
+    }
+
+    private StoredShipment shipmentProgress() {
+        assertNotNull(order.getInventoryRequest());
+        return jsonMapper.readValue(order.getInventoryRequest(), StoredShipment.class);
+    }
+
+    private record StoredShipment(
+            String requestJson, String generation, List<String> pendingAttempts, boolean legacyUncertain
+    ) {
     }
 
     private static StockChangeRejectedException stockInsufficient() {
         return new StockChangeRejectedException(409, new ApiResponse.ErrorBody(
-                "STOCK_INSUFFICIENT", "가용 재고가 부족합니다.", Map.of("items", List.of(Map.of(
-                        "sku", SKU, "requestedQuantity", 10, "availableQuantity", 4)))));
+                "STOCK_INSUFFICIENT", "가용 재고가 부족합니다.", Map.of("lines", List.of(Map.of(
+                        "lineNo", 1, "sku", SKU, "requestedQuantity", 10, "currentQuantity", 4)))));
     }
 }

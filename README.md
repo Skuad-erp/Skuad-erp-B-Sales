@@ -65,3 +65,15 @@ docker run --rm -e SERVER_ADDRESS=0.0.0.0 -p 127.0.0.1:18085:8080 sales:local
 컨테이너가 실행된 뒤 다른 터미널에서 `curl --fail http://127.0.0.1:18085/actuator/health`를 호출하면 인증 없이 상태를 확인할 수 있습니다. PostgreSQL로 실행할 때는 `.env.example`을 참고해 Compose에서 연결 값을 전달합니다. 개발용 발주 시드는 `postgres,dev` 프로필로 시작할 때 적재됩니다.
 
 PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니다. `main` 반영 후 CI에 성공하면 `ghcr.io/skuad-erp/sales:<커밋 SHA>`로 이미지를 발행합니다.
+
+## 발주 출고 배포와 롤백
+
+출고 API는 기존 `inventory_request` JSONB에 최초 Inventory 요청 본문과 결과가 미확정인 전송 목록을 저장합니다. 각 전송의 확정 거절을 기록하고, 모든 전송이 재고 미반영으로 끝났을 때 진행 정보를 비웁니다. 출고 초안의 `R__add_shipment_retry_started.sql`을 적용한 적 없는 DB라면 출고 기능 추가 전 이미지도 기존 스키마에 연결해 기동할 수 있습니다. 초안 스크립트를 이미 적용한 환경에서는 Flyway 이력을 보존하고 적용 이력과 호환되는 이미지를 사용합니다.
+
+이전 이미지로 전환할 때는 신규 출고를 멈추고, 이미 수락한 출고 요청의 처리가 끝날 때까지 기다립니다. 새 버전의 결과 확인과 재시도 경로를 유지한 채 미확정 주문을 처리합니다. `NOT_APPLIED`는 조회 시점의 미반영 상태이므로 진행 정보를 보존합니다. 진행 중인 요청과 미확정 출고가 모두 0건이면 이전 이미지로 전환합니다. 결과를 확정할 수 없는 주문이 남아 있다면, 출고 복구 기능이 있는 버전을 유지합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
+
+```sql
+SELECT COUNT(*) AS pending_shipments
+FROM sales_orders
+WHERE inventory_change_type = 'SO_SHIP';
+```

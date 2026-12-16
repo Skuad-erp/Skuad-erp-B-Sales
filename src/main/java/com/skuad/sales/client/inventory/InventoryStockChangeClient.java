@@ -45,10 +45,6 @@ public class InventoryStockChangeClient {
                 registrations, authorizedClients, "inventory", inventoryBaseUrl);
     }
 
-    public InventoryStockChangeResponse change(String requestJson) {
-        return prepareChange(requestJson).get();
-    }
-
     public Supplier<InventoryStockChangeResponse> prepareChange(String requestJson) {
         try {
             Supplier<InventoryStockChangeResponse> exchange = serviceClient.prepareExchange(
