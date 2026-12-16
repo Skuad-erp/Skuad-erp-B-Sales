@@ -14,6 +14,8 @@ import java.time.LocalDateTime;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class SalesOrder {
 
+    public static final String SHIPMENT_CHANGE_TYPE = "SO_SHIP";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -112,5 +114,20 @@ public class SalesOrder {
         this.status = SalesOrderStatus.CANCELED;
         this.canceledBy = canceledBy;
         this.canceledAt = canceledAt;
+    }
+
+    public void saveShipmentProgress(String progressJson) {
+        this.inventoryChangeType = SHIPMENT_CHANGE_TYPE;
+        this.inventoryRequest = progressJson;
+    }
+
+    public void clearShipmentRequest() {
+        this.inventoryChangeType = null;
+        this.inventoryRequest = null;
+    }
+
+    public void completeShipment() {
+        this.status = SalesOrderStatus.SHIPPED;
+        clearShipmentRequest();
     }
 }

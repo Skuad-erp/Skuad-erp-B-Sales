@@ -144,6 +144,8 @@ class SecurityConfiguration {
         var submitSalesOrder = PathPatternRequestMatcher.pathPattern(HttpMethod.POST, salesOrdersPath);
         var approveSalesOrder = PathPatternRequestMatcher.pathPattern(
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/approve");
+        var shipSalesOrder = PathPatternRequestMatcher.pathPattern(
+                HttpMethod.POST, salesOrdersPath + "/{soNumber}/ship");
         var rejectSalesOrder = PathPatternRequestMatcher.pathPattern(
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/reject");
         var cancelSalesOrder = PathPatternRequestMatcher.pathPattern(
@@ -154,12 +156,12 @@ class SecurityConfiguration {
         return http
                 .csrf(csrf -> csrf.ignoringRequestMatchers(
                         dashboardRoute, submitSalesOrder, approveSalesOrder,
-                        rejectSalesOrder, cancelSalesOrder, unsupportedSalesOrdersMethod))
+                        shipSalesOrder, rejectSalesOrder, cancelSalesOrder, unsupportedSalesOrdersMethod))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                        .requestMatchers(dashboardRoute)
+                        .requestMatchers(dashboardRoute, shipSalesOrder)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveHqAccess(authentication.get())))
                         .requestMatchers(submitSalesOrder, cancelSalesOrder)

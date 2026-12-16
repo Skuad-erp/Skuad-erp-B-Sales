@@ -1,5 +1,6 @@
 package com.skuad.sales.controller;
 
+import com.skuad.sales.client.inventory.InventoryStockChangeRequest.Actor;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
 import com.skuad.sales.dto.*;
 import com.skuad.sales.entity.SalesOrderStatus;
@@ -16,6 +17,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
@@ -36,6 +38,7 @@ public class SalesOrderController {
 
     private static final Set<String> HQ_ROLES = Set.of("ADMIN", "HQ_MANAGER", "HQ_STAFF");
     private static final Set<String> BRANCH_ROLES = Set.of("BRANCH_MANAGER", "BRANCH_STAFF");
+    private static final int MAX_EMPLOYEE_NUMBER_LENGTH = 32;
 
     private final SalesOrderService salesOrderService;
 
@@ -61,6 +64,23 @@ public class SalesOrderController {
     ) {
         SalesOrderStatus status = salesOrderService.approveSalesOrder(soNumber, user.getSubject());
         return ApiResponse.success(new SalesOrderApprovalResponse(soNumber, status));
+    }
+
+    @PostMapping("/{soNumber}/ship")
+    public ApiResponse<SalesOrderShipResponse> shipSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderShipRequest request,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String employeeNumber = user == null ? null : user.getSubject();
+        if (employeeNumber == null || employeeNumber.isBlank()
+                || employeeNumber.length() > MAX_EMPLOYEE_NUMBER_LENGTH) {
+            throw new InvalidBearerTokenException("출고 담당자의 사번이 올바르지 않습니다.");
+        }
+
+        Actor actor = new Actor(employeeNumber, user.getClaimAsString("name"));
+        SalesOrderStatus status = salesOrderService.shipSalesOrder(soNumber, request, actor);
+        return ApiResponse.success(new SalesOrderShipResponse(soNumber, status));
     }
 
     @GetMapping
