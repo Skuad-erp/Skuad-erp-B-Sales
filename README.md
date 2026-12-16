@@ -90,7 +90,7 @@ PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니�
    WHERE table_info.oid = pg_catalog.to_regclass('sales_orders');
    ```
 
-3. 아래 검사에서 종료 코드가 0일 때만 이전 이미지로 전환합니다. 전환이 끝날 때까지 출고 유입 차단을 유지합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
+3. 아래 검사에서 종료 코드가 0일 때만 이전 이미지로 전환합니다. 이전 이미지가 기동하고 헬스 체크를 통과할 때까지 출고 유입 차단을 유지합니다. 초안 마이그레이션 이력이 있는 DB에서는 아래 Flyway 설정도 적용합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
 
 ```bash
 psql -X --set=ON_ERROR_STOP=1 --set=sales_schema="${SALES_DB_SCHEMA:?Sales DB schema}" \
@@ -110,3 +110,26 @@ $$;
 COMMIT;
 SQL
 ```
+
+#### 초안 마이그레이션 이력이 있는 DB의 Flyway 설정
+
+Flyway가 사용하는 스키마의 `flyway_schema_history`에 `R__add_shipment_retry_started.sql`이 성공한 적용 이력으로 남아 있다면, 해당 파일이 없는 이전 이미지의 Flyway가 시작 시 이력을 검증하도록 원본 스크립트를 제공해야 합니다. Sales 저장소 루트에서 다음 명령으로 이 파일만 담은 새 디렉터리를 준비합니다.
+
+```bash
+install -d -m 0755 ./sales-shipment-flyway
+install -m 0644 src/main/resources/db/compat/shipment-draft/R__add_shipment_retry_started.sql \
+  ./sales-shipment-flyway/R__add_shipment_retry_started.sql
+```
+
+준비한 디렉터리를 이전 Sales 컨테이너의 `/opt/sales-shipment-flyway`에 읽기 전용으로 연결하고, 그 위치를 기존 Flyway 경로에 추가합니다. 다음은 `postgres` 프로필에서 사용하는 Compose 설정입니다. 호스트 경로는 파일을 준비한 디렉터리의 절대 경로로 지정합니다.
+
+```yaml
+services:
+  sales:
+    volumes:
+      - /absolute/path/sales-shipment-flyway:/opt/sales-shipment-flyway:ro
+    environment:
+      SPRING_FLYWAY_LOCATIONS: classpath:db/migration,filesystem:/opt/sales-shipment-flyway
+```
+
+`SPRING_FLYWAY_LOCATIONS`는 전체 경로를 덮어씁니다. 기존 프로필에 `dev`가 포함되어 있다면 `classpath:db/migration,classpath:db/demo,filesystem:/opt/sales-shipment-flyway`로 지정합니다. 적용된 파일과 체크섬이 같으면 Flyway가 이력을 검증하고 해당 SQL은 다시 실행하지 않습니다. DB의 Flyway 이력과 검증 설정을 유지한 채 이전 이미지의 `/actuator/health`가 `UP`인지 확인합니다. 초안 이력이 없는 DB는 이 항목 없이 기존 Flyway 경로로 실행합니다.
