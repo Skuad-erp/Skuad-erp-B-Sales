@@ -1272,7 +1272,7 @@ public class SalesOrderService {
             String warehouseCode,
             String keyword,
             Set<String> allowedSorts,
-            boolean includeWarehouseInSearch,
+            boolean headquartersView,
             boolean delayed
     ) {
         validateDate("startDate", startDate);
@@ -1299,7 +1299,7 @@ public class SalesOrderService {
                 ? DEFAULT_LIST_STATUSES : requestedStatuses;
         List<String> statusNames = statuses.stream().map(SalesOrderStatus::name).toList();
         String search = normalize(keyword);
-        String[] matchingWarehouseCodes = findMatchingWarehouseCodes(search, includeWarehouseInSearch);
+        String[] matchingWarehouseCodes = findMatchingWarehouseCodes(search, headquartersView);
 
         int pageSize = Integer.parseInt(request.size());
         long offset = (request.page() - 1L) * pageSize;
@@ -1309,7 +1309,7 @@ public class SalesOrderService {
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         return transaction.execute(status -> {
             long totalCount = salesOrderRepository.countListRows(
-                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
+                    start, end, statusNames, warehouseCode, headquartersView, search, matchingWarehouseCodes,
                     delayed, today);
             int totalPages = Math.toIntExact(totalCount / pageSize + (totalCount % pageSize == 0 ? 0 : 1));
             if (offset >= totalCount) {
@@ -1317,7 +1317,7 @@ public class SalesOrderService {
             }
 
             List<SalesOrderListRow> rows = salesOrderRepository.findListRows(
-                    start, end, statusNames, warehouseCode, includeWarehouseInSearch, search, matchingWarehouseCodes,
+                    start, end, statusNames, warehouseCode, headquartersView, search, matchingWarehouseCodes,
                     delayed, today, sort, request.direction(), pageSize, offset);
             List<SalesOrderListItemResponse> items = rows.stream()
                     .map(row -> new SalesOrderListItemResponse(
@@ -1331,8 +1331,8 @@ public class SalesOrderService {
                             row.getBranchCode(),
                             row.getTotalAmount(),
                             row.getRequesterEmployeeNumber(),
-                            row.getRequesterName(),
-                            row.getRequesterRole()
+                            headquartersView ? row.getRequesterName() : null,
+                            headquartersView ? row.getRequesterRole() : null
                     ))
                     .toList();
 

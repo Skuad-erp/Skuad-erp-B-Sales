@@ -46,7 +46,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -266,5 +270,35 @@ class SalesOrderServiceTest {
 
         verify(salesOrderRepository).countListRows(eq(LocalDate.of(2026, 9, 12)), eq(endDate),
                 anyList(), eq(""), eq(true), eq(""), any(String[].class), eq(false), any(LocalDate.class));
+    }
+
+    @Test
+    void exposesRequesterNameAndRoleOnlyOnTheHeadquartersList() {
+        String branchCode = "WH-BR-001";
+        LocalDate orderDate = LocalDate.of(2026, 12, 17);
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        SalesOrderListRow row = mock(SalesOrderListRow.class);
+        when(row.getStatus()).thenReturn("REQUESTED");
+        when(row.getRequesterEmployeeNumber()).thenReturn("BR002");
+        when(row.getRequesterName()).thenReturn("발주 직원");
+        when(row.getRequesterRole()).thenReturn("BRANCH_STAFF");
+        when(salesOrderRepository.countListRows(eq(orderDate), eq(orderDate), anyList(), anyString(),
+                anyBoolean(), eq(""), any(String[].class), eq(false), any(LocalDate.class))).thenReturn(1L);
+        when(salesOrderRepository.findListRows(eq(orderDate), eq(orderDate), anyList(), anyString(), anyBoolean(),
+                eq(""), any(String[].class), eq(false), any(LocalDate.class), anyString(), anyString(),
+                anyInt(), anyLong())).thenReturn(List.of(row));
+
+        var request = new SalesOrderListRequest(null, null, null, null);
+        var headquartersItem = salesOrderService.listSalesOrders(
+                request, orderDate, orderDate, null, branchCode, null, false).items().get(0);
+        var branchItem = salesOrderService.listBranchSalesOrders(
+                request, orderDate, orderDate, null, branchCode, null, false).items().get(0);
+
+        assertEquals("BR002", headquartersItem.requesterEmployeeNumber());
+        assertEquals("발주 직원", headquartersItem.requesterName());
+        assertEquals("BRANCH_STAFF", headquartersItem.requesterRole());
+        assertEquals("BR002", branchItem.requesterEmployeeNumber());
+        assertNull(branchItem.requesterName());
+        assertNull(branchItem.requesterRole());
     }
 }
