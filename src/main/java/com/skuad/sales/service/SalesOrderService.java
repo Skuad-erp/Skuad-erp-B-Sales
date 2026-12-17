@@ -98,9 +98,9 @@ public class SalesOrderService {
     private boolean shipmentStartEnabled = true;
 
     public SalesOrderCreateResponse submitSalesOrder(
-            SalesOrderCreateRequest request, String requestedBy, String branchWarehouseCode
+            SalesOrderCreateRequest request, Requester requester, String branchWarehouseCode
     ) {
-        if (requestedBy == null || requestedBy.isBlank()
+        if (requester.employeeNumber() == null || requester.employeeNumber().isBlank()
                 || branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
             throw new AccessDeniedException("발주를 제출할 지점 소속을 확인할 수 없습니다.");
         }
@@ -122,13 +122,13 @@ public class SalesOrderService {
 
         return new TransactionTemplate(transactionManager).execute(transaction ->
                 saveRequestedSalesOrder(
-                        fromWarehouseCode, branchWarehouseCode, urgency, requestedBy,
+                        fromWarehouseCode, branchWarehouseCode, urgency, requester,
                         requestedAt, desiredArrivalDate, request.memo(), lines));
     }
 
     SalesOrderCreateResponse saveRequestedSalesOrder(
             String fromWarehouseCode, String toWarehouseCode, SalesOrderUrgency urgency,
-            String requestedBy, LocalDateTime requestedAt, LocalDate requestedDeliveryDate,
+            Requester requester, LocalDateTime requestedAt, LocalDate requestedDeliveryDate,
             String note, List<PreparedCreateLine> lines
     ) {
         long sequence = salesOrderRepository.nextSalesOrderSequence();
@@ -139,7 +139,9 @@ public class SalesOrderService {
                 .fromWarehouseCode(fromWarehouseCode)
                 .toWarehouseCode(toWarehouseCode)
                 .urgency(urgency)
-                .requestedBy(requestedBy)
+                .requestedBy(requester.employeeNumber())
+                .requesterNameSnapshot(requester.name())
+                .requesterRoleSnapshot(requester.role())
                 .requestedAt(requestedAt)
                 .requestedDeliveryDate(requestedDeliveryDate)
                 .note(note)
@@ -1325,7 +1327,12 @@ public class SalesOrderService {
                             Math.toIntExact(row.getLineCount()),
                             row.getTotalQuantity(),
                             row.getTotalQuantityUnit(),
-                            SalesOrderStatus.valueOf(row.getStatus())
+                            SalesOrderStatus.valueOf(row.getStatus()),
+                            row.getBranchCode(),
+                            row.getTotalAmount(),
+                            row.getRequesterEmployeeNumber(),
+                            row.getRequesterName(),
+                            row.getRequesterRole()
                     ))
                     .toList();
 
@@ -1475,6 +1482,9 @@ public class SalesOrderService {
             throw new ItemLookupUnavailableException("Item 응답에 요청한 SKU가 빠져 있습니다.");
         }
         return itemsBySku;
+    }
+
+    public record Requester(String employeeNumber, String name, String role) {
     }
 
     record PreparedCreateLine(String sku, int quantity, String name, String unit, BigDecimal unitPrice) {

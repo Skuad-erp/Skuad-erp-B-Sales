@@ -12,12 +12,18 @@ import com.skuad.sales.dto.SalesOrderListRequest;
 import com.skuad.sales.entity.SalesOrder;
 import com.skuad.sales.entity.SalesOrderLine;
 import com.skuad.sales.entity.SalesOrderStatus;
+import com.skuad.sales.entity.SalesOrderUrgency;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
+import com.skuad.sales.service.SalesOrderService.PreparedCreateLine;
+import com.skuad.sales.service.SalesOrderService.Requester;
 import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -30,6 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -72,6 +79,26 @@ class SalesOrderServiceTest {
         salesOrderService = new SalesOrderService(salesOrderRepository, salesOrderLineRepository,
                 salesDeliveryRepository, Optional.empty(), Optional.empty(), transactionManager,
                 Optional.empty(), JsonMapper.builder().build(), shipmentDraftProgressRepository);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "BRANCH_STAFF")
+    void savesTheRequesterSnapshotIncludingAnUnknownRole(String requesterRole) {
+        var requestedAt = LocalDateTime.of(2026, 12, 17, 9, 30);
+        var requester = new Requester("BR002", "발주 직원", requesterRole);
+        var line = new PreparedCreateLine("ENG-OIL-5W30-1L", 2, "엔진오일", "EA", BigDecimal.valueOf(8500));
+        when(salesOrderRepository.nextSalesOrderSequence()).thenReturn(7L);
+        when(salesOrderRepository.save(any(SalesOrder.class))).thenAnswer(call -> call.getArgument(0));
+
+        salesOrderService.saveRequestedSalesOrder("WH-HQ-001", "WH-BR-001", SalesOrderUrgency.NORMAL,
+                requester, requestedAt, requestedAt.toLocalDate().plusDays(7), null, List.of(line));
+
+        var saved = ArgumentCaptor.forClass(SalesOrder.class);
+        verify(salesOrderRepository).save(saved.capture());
+        assertEquals("BR002", saved.getValue().getRequestedBy());
+        assertEquals("발주 직원", saved.getValue().getRequesterNameSnapshot());
+        assertEquals(requesterRole, saved.getValue().getRequesterRoleSnapshot());
     }
 
     @Test

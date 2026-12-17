@@ -107,8 +107,10 @@ public class SalesOrderAutoReplenishService {
     ) {
         LocalDateTime requestedAt = LocalDateTime.now(SEOUL_ZONE);
         var line = SalesOrderService.snapshotCreateLine(item, request.quantity());
+        var requester = new SalesOrderService.Requester(
+                request.requestedBy().employeeNumber(), request.requestedBy().name(), null);
         var order = salesOrderService.saveRequestedSalesOrder(
-                supplyCode, warehouseCode, SalesOrderUrgency.NORMAL, request.requestedBy().employeeNumber(),
+                supplyCode, warehouseCode, SalesOrderUrgency.NORMAL, requester,
                 requestedAt, requestedAt.toLocalDate().plusDays(7),
                 "안전재고 자동 발주 (" + request.usageNo() + ")", List.of(line));
         return new SalesOrderAutoReplenishResponse(order.soNumber(), true);
