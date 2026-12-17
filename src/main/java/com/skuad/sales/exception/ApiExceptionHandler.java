@@ -6,8 +6,11 @@ import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockLookupUnav
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.WarehouseLookupUnavailableException;
 import com.skuad.sales.client.item.ItemLookupClient.ItemLookupUnavailableException;
 import com.skuad.sales.dto.ApiResponse;
+import com.skuad.sales.service.SalesOrderAutoReplenishService.AutoReplenishBusinessException;
+import com.skuad.sales.service.SalesOrderAutoReplenishService.AutoReplenishKeyMismatchException;
 import com.skuad.sales.service.SalesOrderService;
 import com.skuad.sales.service.SalesOrderService.ApprovalPrerequisiteException;
+import com.skuad.sales.service.SalesOrderService.InvalidArrivalRequestException;
 import com.skuad.sales.service.SalesOrderService.InvalidCreateRequestException;
 import com.skuad.sales.service.SalesOrderService.InvalidShipmentRequestException;
 import com.skuad.sales.service.SalesOrderService.RejectionMemoRequiredException;
@@ -17,10 +20,14 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,11 +46,64 @@ public class ApiExceptionHandler {
                 ));
     }
 
+    @ExceptionHandler(AutoReplenishBusinessException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAutoReplenishBusiness(
+            AutoReplenishBusinessException exception
+    ) {
+        String code = exception.getCode();
+        HttpStatus status = switch (code) {
+            case "ITEM_NOT_FOUND", "WAREHOUSE_NOT_FOUND" -> HttpStatus.NOT_FOUND;
+            default -> HttpStatus.BAD_REQUEST;
+        };
+        return ResponseEntity.status(status)
+                .body(ApiResponse.failure(code, exception.getMessage(), null));
+    }
+
+    @ExceptionHandler(AutoReplenishKeyMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAutoReplenishKeyMismatch(
+            AutoReplenishKeyMismatchException exception
+    ) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                .body(ApiResponse.failure(
+                        "SO_AUTO_REPLENISH_KEY_MISMATCH",
+                        exception.getMessage(),
+                        Map.of("usageNo", exception.getUsageNo(), "soNumber", exception.getSoNumber())
+                ));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleBodyValidation(MethodArgumentNotValidException exception) {
+        Map<String, String> details = new LinkedHashMap<>();
+
+        for (FieldError error : exception.getBindingResult().getFieldErrors()) {
+            String message = error.isBindingFailure()
+                    ? "입력값의 형식이 올바르지 않습니다."
+                    : error.getDefaultMessage();
+            details.putIfAbsent(error.getField(), message);
+        }
+
+        return ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.", details);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handleInvalidBodyFormat() {
+        return ApiResponse.failure("REQUEST_INVALID_FORMAT", "요청 형식이 올바르지 않습니다.", null);
+    }
+
     @ExceptionHandler(InvalidShipmentRequestException.class)
     public ResponseEntity<ApiResponse<Void>> handleInvalidShipmentRequest(InvalidShipmentRequestException exception) {
         return ResponseEntity.badRequest()
                 .body(ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.",
                         Map.of("shippedDate", exception.getMessage())));
+    }
+
+    @ExceptionHandler(InvalidArrivalRequestException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidArrivalRequest(InvalidArrivalRequestException exception) {
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.failure("VALIDATION_ERROR", "요청 값이 올바르지 않습니다.",
+                        Map.of(exception.getField(), exception.getMessage())));
     }
 
     @ExceptionHandler(ItemLookupUnavailableException.class)
@@ -91,7 +151,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(StockChangeUnavailableException.class)
     public ResponseEntity<ApiResponse<Void>> handleStockChangeUnavailable() {
-        return dependencyUnavailable("inventory", "출고 재고 반영 결과를 확인할 수 없습니다.");
+        return dependencyUnavailable("inventory", "재고 반영 결과를 확인할 수 없습니다.");
     }
 
     private static List<Map<String, Object>> shipmentShortages(Object details) {

@@ -15,6 +15,7 @@ import java.time.LocalDateTime;
 public class SalesOrder {
 
     public static final String SHIPMENT_CHANGE_TYPE = "SO_SHIP";
+    public static final String ARRIVAL_CHANGE_TYPE = "SO_ARRIVE";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -121,13 +122,23 @@ public class SalesOrder {
         this.inventoryRequest = progressJson;
     }
 
-    public void clearShipmentRequest() {
+    public void saveArrivalProgress(String progressJson) {
+        this.inventoryChangeType = ARRIVAL_CHANGE_TYPE;
+        this.inventoryRequest = progressJson;
+    }
+
+    public void clearStockChangeProgress() {
         this.inventoryChangeType = null;
         this.inventoryRequest = null;
     }
 
     public void completeShipment() {
         this.status = SalesOrderStatus.SHIPPED;
-        clearShipmentRequest();
+        clearStockChangeProgress();
+    }
+
+    public void completeArrival() {
+        this.status = SalesOrderStatus.RECEIVED;
+        clearStockChangeProgress();
     }
 }

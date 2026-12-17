@@ -83,6 +83,28 @@ public class SalesOrderController {
         return ApiResponse.success(new SalesOrderShipResponse(soNumber, status));
     }
 
+    @PostMapping("/{soNumber}/arrive")
+    public ApiResponse<SalesOrderArrivalResponse> arriveSalesOrder(
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderArrivalRequest request,
+            @AuthenticationPrincipal Jwt user
+    ) {
+        String branchWarehouseCode = resolveBranchWarehouseCode(user);
+        if (branchWarehouseCode == null) {
+            throw new AccessDeniedException("지점 역할만 도착을 확인할 수 있습니다.");
+        }
+
+        String employeeNumber = user.getSubject();
+        if (employeeNumber == null || employeeNumber.isBlank()
+                || employeeNumber.length() > MAX_EMPLOYEE_NUMBER_LENGTH) {
+            throw new InvalidBearerTokenException("도착 확인자의 사번이 올바르지 않습니다.");
+        }
+
+        Actor actor = new Actor(employeeNumber, user.getClaimAsString("name"));
+        SalesOrderStatus status = salesOrderService.arriveSalesOrder(soNumber, branchWarehouseCode, request, actor);
+        return ApiResponse.success(new SalesOrderArrivalResponse(soNumber, status));
+    }
+
     @GetMapping
     public ApiResponse<PageResponse<SalesOrderListItemResponse>> listSalesOrders(
             @Valid @ModelAttribute SalesOrderListRequest request,
