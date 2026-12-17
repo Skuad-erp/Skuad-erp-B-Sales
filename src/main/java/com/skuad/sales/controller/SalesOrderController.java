@@ -12,19 +12,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
-import org.springframework.validation.FieldError;
-import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.time.LocalDate;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -209,27 +205,6 @@ public class SalesOrderController {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public ApiResponse<Void> handleQueryFormat(MethodArgumentTypeMismatchException exception) {
         return validationFailure(Map.of(exception.getName(), "입력값의 형식이 올바르지 않습니다."));
-    }
-
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    @ResponseStatus(HttpStatus.BAD_REQUEST)
-    public ApiResponse<Void> handleValidation(MethodArgumentNotValidException exception) {
-        Map<String, String> details = new LinkedHashMap<>();
-
-        for (FieldError error : exception.getBindingResult().getFieldErrors()) {
-            String message = error.isBindingFailure()
-                    ? "입력값의 형식이 올바르지 않습니다."
-                    : error.getDefaultMessage();
-            details.putIfAbsent(error.getField(), message);
-        }
-
-        return validationFailure(details);
-    }
-
-    @ExceptionHandler(HttpMessageNotReadableException.class)
-    @ResponseStatus(HttpStatus.BAD_REQUEST)
-    public ApiResponse<Void> handleInvalidRequestFormat() {
-        return ApiResponse.failure("REQUEST_INVALID_FORMAT", "요청 형식이 올바르지 않습니다.", null);
     }
 
     private static ApiResponse<Void> validationFailure(Map<String, String> details) {

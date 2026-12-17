@@ -21,6 +21,7 @@ public record SalesOrderArrivalRequest(
         String arrivalDifferenceReasonCode,
 
         @Size(max = 500, message = "도착 차이 메모는 500자 이하여야 합니다.")
+        @Pattern(regexp = "[^\\x00]*", message = "도착 차이 메모에 사용할 수 없는 문자가 포함되어 있습니다.")
         String arrivalDifferenceNote,
 
         @NotEmpty(message = "도착 품목을 입력해 주세요.")
