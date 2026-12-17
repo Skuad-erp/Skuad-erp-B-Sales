@@ -99,11 +99,15 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
     @Query(value = """
             WITH matched_orders AS (
-                SELECT so.id, so.so_number, so.requested_date, so.requested_delivery_date, so.status
+                SELECT so.id, so.so_number, so.requested_date, so.requested_delivery_date, so.status,
+                       so.to_warehouse_code, so.requested_by,
+                       so.requester_name_snapshot, so.requester_role_snapshot
             """ + LIST_FILTER + """
             ),
             list_rows AS (
                 SELECT so.so_number, so.requested_date, so.requested_delivery_date, so.status,
+                       so.to_warehouse_code, so.requested_by,
+                       so.requester_name_snapshot, so.requester_role_snapshot,
                        totals.line_count,
                        CASE WHEN totals.unit IS NOT NULL THEN totals.quantity END AS total_quantity,
                        totals.unit AS total_quantity_unit,
@@ -126,7 +130,12 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                    line_count AS "lineCount",
                    total_quantity AS "totalQuantity",
                    total_quantity_unit AS "totalQuantityUnit",
-                   status AS "status"
+                   status AS "status",
+                   to_warehouse_code AS "branchCode",
+                   total_amount AS "totalAmount",
+                   requested_by AS "requesterEmployeeNumber",
+                   requester_name_snapshot AS "requesterName",
+                   requester_role_snapshot AS "requesterRole"
             FROM list_rows
             ORDER BY
                 CASE WHEN :sort = 'requestedDate' AND :direction = 'asc'

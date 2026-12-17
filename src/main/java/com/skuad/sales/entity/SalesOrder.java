@@ -41,6 +41,12 @@ public class SalesOrder {
     @Column(name = "requested_by", nullable = false, length = 32)
     private String requestedBy;
 
+    @Column(name = "requester_name_snapshot", columnDefinition = "text")
+    private String requesterNameSnapshot;
+
+    @Column(name = "requester_role_snapshot", length = 32)
+    private String requesterRoleSnapshot;
+
     @Column(name = "requested_at")
     private LocalDateTime requestedAt;
 
@@ -84,7 +90,8 @@ public class SalesOrder {
     @Builder
     public SalesOrder(
             String soNumber, String fromWarehouseCode, String toWarehouseCode, SalesOrderUrgency urgency,
-            String requestedBy, LocalDateTime requestedAt, LocalDate requestedDeliveryDate, String note
+            String requestedBy, String requesterNameSnapshot, String requesterRoleSnapshot,
+            LocalDateTime requestedAt, LocalDate requestedDeliveryDate, String note
     ) {
         this.soNumber = soNumber;
         this.fromWarehouseCode = fromWarehouseCode;
@@ -92,6 +99,8 @@ public class SalesOrder {
         this.status = SalesOrderStatus.REQUESTED;
         this.urgency = urgency;
         this.requestedBy = requestedBy;
+        this.requesterNameSnapshot = requesterNameSnapshot;
+        this.requesterRoleSnapshot = requesterRoleSnapshot;
         this.requestedAt = requestedAt;
         this.requestedDate = requestedAt.toLocalDate();
         this.requestedDeliveryDate = requestedDeliveryDate;

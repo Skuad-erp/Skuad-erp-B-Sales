@@ -7,6 +7,7 @@ import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.service.SalesOrderService;
 import com.skuad.sales.service.SalesOrderService.InvalidListRequestException;
+import com.skuad.sales.service.SalesOrderService.Requester;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -49,8 +50,9 @@ public class SalesOrderController {
             throw new AccessDeniedException("지점 역할만 발주를 제출할 수 있습니다.");
         }
 
-        return ApiResponse.success(
-                salesOrderService.submitSalesOrder(request, user.getSubject(), branchWarehouseCode));
+        Requester requester = new Requester(user.getSubject(), user.getClaimAsString("name"),
+                user.getClaimAsString("role"));
+        return ApiResponse.success(salesOrderService.submitSalesOrder(request, requester, branchWarehouseCode));
     }
 
     @PostMapping("/{soNumber}/approve")
