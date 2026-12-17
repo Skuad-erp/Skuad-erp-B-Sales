@@ -59,13 +59,16 @@ class SecurityConfiguration {
                         "AUTH_ACCESS_DENIED", "이 기능을 사용할 권한이 없습니다.");
         var outboundStatus = PathPatternRequestMatcher.pathPattern(HttpMethod.GET,
                 "/internal/sales/warehouses/{warehouseCode}/outbound-status");
+        var autoReplenish = PathPatternRequestMatcher.pathPattern(HttpMethod.POST,
+                "/internal/sales/sales-orders/auto-replenish");
         JwtDecoder serviceDecoder = createServiceJwtDecoder(issuerUri, jwkSetUri);
 
         return http
                 .securityMatcher(PathPatternRequestMatcher.pathPattern("/internal/**"))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(autoReplenish))
                 .authorizeHttpRequests(requests -> requests
-                        .requestMatchers(outboundStatus)
+                        .requestMatchers(outboundStatus, autoReplenish)
                         .access((authentication, context) -> new AuthorizationDecision(
                                 authentication.get() instanceof JwtAuthenticationToken caller
                                         && "inventory".equals(caller.getToken().getClaims().get("client_id"))))
@@ -146,6 +149,8 @@ class SecurityConfiguration {
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/approve");
         var shipSalesOrder = PathPatternRequestMatcher.pathPattern(
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/ship");
+        var arriveSalesOrder = PathPatternRequestMatcher.pathPattern(
+                HttpMethod.POST, salesOrdersPath + "/{soNumber}/arrive");
         var rejectSalesOrder = PathPatternRequestMatcher.pathPattern(
                 HttpMethod.POST, salesOrdersPath + "/{soNumber}/reject");
         var cancelSalesOrder = PathPatternRequestMatcher.pathPattern(
@@ -156,7 +161,8 @@ class SecurityConfiguration {
         return http
                 .csrf(csrf -> csrf.ignoringRequestMatchers(
                         dashboardRoute, submitSalesOrder, approveSalesOrder,
-                        shipSalesOrder, rejectSalesOrder, cancelSalesOrder, unsupportedSalesOrdersMethod))
+                        shipSalesOrder, arriveSalesOrder, rejectSalesOrder, cancelSalesOrder,
+                        unsupportedSalesOrdersMethod))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
@@ -164,7 +170,7 @@ class SecurityConfiguration {
                         .requestMatchers(dashboardRoute, shipSalesOrder)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveHqAccess(authentication.get())))
-                        .requestMatchers(submitSalesOrder, cancelSalesOrder)
+                        .requestMatchers(submitSalesOrder, arriveSalesOrder, cancelSalesOrder)
                         .access((authentication, context) ->
                                 new AuthorizationDecision(hasActiveBranchAccess(authentication.get())))
                         .requestMatchers(approveSalesOrder, rejectSalesOrder)

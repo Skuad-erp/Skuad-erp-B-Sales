@@ -23,7 +23,9 @@ import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -35,6 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -86,6 +91,9 @@ public class SalesOrderService {
     private final ShipmentDraftProgressRepository shipmentDraftProgressRepository;
     private final Set<String> activeShipmentOrders = ConcurrentHashMap.newKeySet();
 
+    @Autowired
+    private DataSourceProperties arrivalLockDataSource;
+
     @Value("${SALES_SHIPMENT_START_ENABLED:true}")
     private boolean shipmentStartEnabled = true;
 
@@ -112,38 +120,47 @@ public class SalesOrderService {
                 ? SalesOrderUrgency.NORMAL
                 : SalesOrderUrgency.valueOf(request.urgency());
 
-        return new TransactionTemplate(transactionManager).execute(transaction -> {
-            long sequence = salesOrderRepository.nextSalesOrderSequence();
-            String soNumber = String.format(Locale.ROOT, "SO-%04d-%04d", today.getYear(), sequence);
+        return new TransactionTemplate(transactionManager).execute(transaction ->
+                saveRequestedSalesOrder(
+                        fromWarehouseCode, branchWarehouseCode, urgency, requestedBy,
+                        requestedAt, desiredArrivalDate, request.memo(), lines));
+    }
 
-            SalesOrder order = salesOrderRepository.save(SalesOrder.builder()
-                    .soNumber(soNumber)
-                    .fromWarehouseCode(fromWarehouseCode)
-                    .toWarehouseCode(branchWarehouseCode)
-                    .urgency(urgency)
-                    .requestedBy(requestedBy)
-                    .requestedAt(requestedAt)
-                    .requestedDeliveryDate(desiredArrivalDate)
-                    .note(request.memo())
+    SalesOrderCreateResponse saveRequestedSalesOrder(
+            String fromWarehouseCode, String toWarehouseCode, SalesOrderUrgency urgency,
+            String requestedBy, LocalDateTime requestedAt, LocalDate requestedDeliveryDate,
+            String note, List<PreparedCreateLine> lines
+    ) {
+        long sequence = salesOrderRepository.nextSalesOrderSequence();
+        String soNumber = String.format(Locale.ROOT, "SO-%04d-%04d", requestedAt.getYear(), sequence);
+
+        SalesOrder order = salesOrderRepository.save(SalesOrder.builder()
+                .soNumber(soNumber)
+                .fromWarehouseCode(fromWarehouseCode)
+                .toWarehouseCode(toWarehouseCode)
+                .urgency(urgency)
+                .requestedBy(requestedBy)
+                .requestedAt(requestedAt)
+                .requestedDeliveryDate(requestedDeliveryDate)
+                .note(note)
+                .build());
+
+        List<SalesOrderLine> orderLines = new ArrayList<>(lines.size());
+        for (int index = 0; index < lines.size(); index++) {
+            PreparedCreateLine line = lines.get(index);
+            orderLines.add(SalesOrderLine.builder()
+                    .soId(order.getId())
+                    .lineNo(index + 1)
+                    .sku(line.sku())
+                    .nameSnapshot(line.name())
+                    .unitSnapshot(line.unit())
+                    .unitPriceSnapshot(line.unitPrice())
+                    .orderedQuantity(line.quantity())
                     .build());
+        }
 
-            List<SalesOrderLine> orderLines = new ArrayList<>(lines.size());
-            for (int index = 0; index < lines.size(); index++) {
-                PreparedCreateLine line = lines.get(index);
-                orderLines.add(SalesOrderLine.builder()
-                        .soId(order.getId())
-                        .lineNo(index + 1)
-                        .sku(line.sku())
-                        .nameSnapshot(line.name())
-                        .unitSnapshot(line.unit())
-                        .unitPriceSnapshot(line.unitPrice())
-                        .orderedQuantity(line.quantity())
-                        .build());
-            }
-
-            salesOrderLineRepository.saveAll(orderLines);
-            return new SalesOrderCreateResponse(order.getSoNumber(), order.getStatus());
-        });
+        salesOrderLineRepository.saveAll(orderLines);
+        return new SalesOrderCreateResponse(order.getSoNumber(), order.getStatus());
     }
 
     public SalesOrderStatus approveSalesOrder(String soNumber, String approvedBy) {
@@ -258,7 +275,7 @@ public class SalesOrderService {
             try {
                 return applyPreparedShipment(transaction, client, prepared);
             } catch (StockChangeRejectedException rejection) {
-                if (isShipmentKeyMismatch(rejection)) {
+                if (isStockChangeKeyMismatch(rejection)) {
                     logShipmentKeyMismatch(client, prepared.firstRequest());
                 }
                 throw rejection;
@@ -351,7 +368,7 @@ public class SalesOrderService {
         try {
             replay = sendShipment.get();
         } catch (StockChangeRejectedException rejection) {
-            if (isShipmentKeyMismatch(rejection)) {
+            if (isStockChangeKeyMismatch(rejection)) {
                 throw rejection;
             }
             throw new StockChangeUnavailableException("Inventory 최초 출고 처리를 확인할 수 없습니다.", rejection);
@@ -400,7 +417,7 @@ public class SalesOrderService {
 
             ShipmentProgress remaining = current.withoutAttempt(attemptId);
             if (remaining.pendingAttempts().isEmpty()) {
-                order.clearShipmentRequest();
+                order.clearStockChangeProgress();
                 return true;
             }
             order.saveShipmentProgress(jsonMapper.writeValueAsString(remaining));
@@ -409,6 +426,12 @@ public class SalesOrderService {
     }
 
     private static boolean isDefinitiveShipmentRejection(StockChangeRejectedException rejection) {
+        return isDefinitiveStockChangeRejection(rejection)
+                || (rejection.getHttpStatus() == 409
+                && "STOCK_INSUFFICIENT".equals(rejection.getError().code()));
+    }
+
+    private static boolean isDefinitiveStockChangeRejection(StockChangeRejectedException rejection) {
         String code = rejection.getError().code();
         return switch (rejection.getHttpStatus()) {
             case 400 -> switch (code) {
@@ -416,12 +439,11 @@ public class SalesOrderService {
                 default -> false;
             };
             case 404 -> "WAREHOUSE_NOT_FOUND".equals(code) || "ITEM_NOT_FOUND".equals(code);
-            case 409 -> "STOCK_INSUFFICIENT".equals(code);
             default -> false;
         };
     }
 
-    private static boolean isShipmentKeyMismatch(StockChangeRejectedException rejection) {
+    private static boolean isStockChangeKeyMismatch(StockChangeRejectedException rejection) {
         return rejection.getHttpStatus() == 422 && "STOCK_CHANGE_KEY_MISMATCH".equals(rejection.getError().code());
     }
 
@@ -539,6 +561,14 @@ public class SalesOrderService {
             InventoryStockChangeRequest firstRequest,
             InventoryStockChangeResponse result
     ) {
+        validateStockChangeResult(firstRequest, result, "출고");
+    }
+
+    private static void validateStockChangeResult(
+            InventoryStockChangeRequest firstRequest,
+            InventoryStockChangeResponse result,
+            String operation
+    ) {
         if (result == null
                 || !firstRequest.changeType().equals(result.changeType())
                 || !firstRequest.orderNo().equals(result.orderNo())
@@ -548,7 +578,7 @@ public class SalesOrderService {
                 || result.processedAt() == null
                 || result.lines() == null
                 || firstRequest.lines().size() != result.lines().size()) {
-            throw new StockChangeUnavailableException("Inventory 출고 결과가 최초 요청과 일치하지 않습니다.");
+            throw new StockChangeUnavailableException("Inventory " + operation + " 결과가 최초 요청과 일치하지 않습니다.");
         }
 
         Map<Integer, InventoryStockChangeRequest.Line> remainingLines = new HashMap<>();
@@ -562,7 +592,7 @@ public class SalesOrderService {
 
             if (expected == null || !expected.sku().equals(applied.sku())
                     || expected.quantity() != applied.quantity()) {
-                throw new StockChangeUnavailableException("Inventory 출고 품목이 최초 요청과 일치하지 않습니다.");
+                throw new StockChangeUnavailableException("Inventory " + operation + " 품목이 최초 요청과 일치하지 않습니다.");
             }
         }
     }
@@ -574,6 +604,489 @@ public class SalesOrderService {
 
         if (shippedDate.isAfter(LocalDate.now(SEOUL_ZONE))) {
             throw new InvalidShipmentRequestException("출고일은 오늘 또는 과거 날짜여야 합니다.");
+        }
+    }
+
+    private static void validateNewArrival(
+            SalesOrderArrivalRequest request,
+            LocalDate shippedDate,
+            List<SalesOrderLine> orderLines
+    ) {
+        LocalDate receivedDate = request.receivedDate();
+        if (shippedDate == null) {
+            throw new SalesOrderStatusConflictException("저장된 출고일을 확인할 수 없습니다.");
+        }
+        if (receivedDate == null || receivedDate.isBefore(shippedDate)
+                || receivedDate.isAfter(LocalDate.now(SEOUL_ZONE))) {
+            throw new InvalidArrivalRequestException(
+                    "receivedDate", "실제 도착일은 출고일부터 오늘까지 입력할 수 있습니다.");
+        }
+
+        Map<Integer, Integer> remainingShippedQuantities = new HashMap<>();
+        for (SalesOrderLine orderLine : orderLines) {
+            remainingShippedQuantities.put(orderLine.getLineNo(), orderLine.getOrderedQuantity());
+        }
+
+        boolean hasDifference = false;
+        List<SalesOrderArrivalRequest.Line> arrivalLines = request.lines();
+        for (int index = 0; index < arrivalLines.size(); index++) {
+            SalesOrderArrivalRequest.Line line = arrivalLines.get(index);
+            String lineField = "lines[" + index + "]";
+            Integer shippedQuantity = remainingShippedQuantities.remove(line.lineNo());
+            if (shippedQuantity == null) {
+                throw new InvalidArrivalRequestException(
+                        lineField + ".lineNo", "주문에 없는 품목 줄 번호이거나 중복으로 입력된 줄입니다.");
+            }
+
+            Integer receivedQuantity = line.receivedQuantity();
+            if (receivedQuantity == null || receivedQuantity < 0 || receivedQuantity > shippedQuantity) {
+                throw new InvalidArrivalRequestException(
+                        lineField + ".receivedQuantity", "실제 도착 수량은 0 이상, 출고 수량 이하여야 합니다.");
+            }
+            if (receivedQuantity < shippedQuantity) {
+                hasDifference = true;
+            }
+        }
+
+        if (!remainingShippedQuantities.isEmpty()) {
+            throw new InvalidArrivalRequestException("lines", "주문의 모든 품목에 실제 도착 수량을 입력해 주세요.");
+        }
+
+        String reasonCode = request.arrivalDifferenceReasonCode();
+        if (hasDifference && (reasonCode == null || reasonCode.isBlank())) {
+            throw new InvalidArrivalRequestException("arrivalDifferenceReasonCode", "도착 수량이 다르면 차이 사유를 선택해 주세요.");
+        }
+
+        String note = request.arrivalDifferenceNote();
+        if ("OTHER".equals(reasonCode) && (note == null || note.isBlank())) {
+            throw new InvalidArrivalRequestException("arrivalDifferenceNote", "차이 사유가 기타이면 메모를 입력해 주세요.");
+        }
+    }
+
+    private ArrivalProgress prepareNewArrival(
+            TransactionTemplate transaction,
+            String soNumber,
+            String branchWarehouseCode,
+            SalesOrderArrivalRequest request,
+            InventoryStockChangeRequest.Actor actor
+    ) {
+        return transaction.execute(status -> {
+            SalesOrder order = lockNewArrivalOrder(soNumber, branchWarehouseCode);
+            LocalDate shippedDate = salesDeliveryRepository.findById(order.getId())
+                    .map(SalesDelivery::getShippedDate)
+                    .orElse(null);
+            List<SalesOrderLine> orderLines =
+                    salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId());
+            validateNewArrival(request, shippedDate, orderLines);
+
+            Map<Integer, Integer> receivedQuantities = new HashMap<>();
+            for (SalesOrderArrivalRequest.Line line : request.lines()) {
+                receivedQuantities.put(line.lineNo(), line.receivedQuantity());
+            }
+            List<InventoryStockChangeRequest.Line> inventoryLines = orderLines.stream()
+                    .map(line -> new InventoryStockChangeRequest.Line(
+                            line.getLineNo(), line.getSku(), receivedQuantities.get(line.getLineNo())))
+                    .toList();
+
+            InventoryStockChangeRequest firstRequest = new InventoryStockChangeRequest(
+                    SalesOrder.ARRIVAL_CHANGE_TYPE,
+                    order.getSoNumber(),
+                    order.getToWarehouseCode(),
+                    null,
+                    request.receivedDate(),
+                    actor,
+                    inventoryLines
+            );
+            return new ArrivalProgress(
+                    jsonMapper.writeValueAsString(firstRequest),
+                    request.arrivalDifferenceReasonCode(),
+                    request.arrivalDifferenceNote(),
+                    UUID.randomUUID().toString(),
+                    Set.of(),
+                    null
+            );
+        });
+    }
+
+    private String recordFirstArrivalAttempt(
+            TransactionTemplate transaction, String soNumber, String branchWarehouseCode, ArrivalProgress prepared
+    ) {
+        String attemptId = UUID.randomUUID().toString();
+        transaction.executeWithoutResult(status -> {
+            SalesOrder order = lockNewArrivalOrder(soNumber, branchWarehouseCode);
+            order.saveArrivalProgress(jsonMapper.writeValueAsString(prepared.withAttempt(attemptId)));
+        });
+        return attemptId;
+    }
+
+    private SalesOrder lockNewArrivalOrder(String soNumber, String branchWarehouseCode) {
+        SalesOrder order = salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
+                .orElseThrow(SalesOrderNotFoundException::new);
+        if (order.getStatus() != SalesOrderStatus.SHIPPED) {
+            throw new SalesOrderStatusConflictException("출고 완료 상태의 발주만 도착을 확정할 수 있습니다.");
+        }
+        if (order.getInventoryChangeType() != null) {
+            throw new SalesOrderStatusConflictException("이미 재고 처리가 진행 중인 발주입니다.");
+        }
+        return order;
+    }
+
+    private record ArrivalProgress(
+            String requestJson, String reasonCode, String note, String generation, Set<String> pendingAttempts,
+            ApiResponse.ErrorBody keyMismatch
+    ) {
+        private ArrivalProgress withAttempt(String attemptId) {
+            Set<String> attempts = new HashSet<>(pendingAttempts);
+            attempts.add(attemptId);
+            return new ArrivalProgress(requestJson, reasonCode, note, generation, Set.copyOf(attempts), keyMismatch);
+        }
+
+        private ArrivalProgress withKeyMismatch(ApiResponse.ErrorBody error) {
+            return new ArrivalProgress(requestJson, reasonCode, note, generation, pendingAttempts, error);
+        }
+    }
+
+    private ArrivalDispatch dispatchFirstArrival(
+            TransactionTemplate transaction,
+            InventoryStockChangeClient client,
+            String soNumber,
+            String branchWarehouseCode,
+            SalesOrderArrivalRequest request,
+            InventoryStockChangeRequest.Actor actor
+    ) {
+        ArrivalProgress prepared = prepareNewArrival(transaction, soNumber, branchWarehouseCode, request, actor);
+        Supplier<InventoryStockChangeResponse> sendArrival = client.prepareChange(prepared.requestJson());
+
+        String attemptId = recordFirstArrivalAttempt(transaction, soNumber, branchWarehouseCode, prepared);
+        try {
+            return new ArrivalDispatch(prepared, attemptId, sendArrivalWithLookup(client, soNumber, sendArrival));
+        } catch (StockChangeRejectedException rejection) {
+            if (isDefinitiveStockChangeRejection(rejection)) {
+                clearRejectedFirstArrival(transaction, soNumber, branchWarehouseCode, prepared, attemptId);
+            }
+            throw rejection;
+        }
+    }
+
+    private InventoryStockChangeResponse sendArrivalWithLookup(
+            InventoryStockChangeClient client, String soNumber, Supplier<InventoryStockChangeResponse> sendArrival
+    ) {
+        try {
+            InventoryStockChangeResponse response = sendArrival.get();
+            if (response.replayed() == null) {
+                throw new StockChangeUnavailableException("Inventory 최초 도착 처리를 확인할 수 없습니다.");
+            }
+            return response;
+        } catch (StockChangeUnavailableException failure) {
+            return lookupAppliedArrival(client, soNumber).orElseThrow(() -> failure);
+        }
+    }
+
+    private void clearRejectedFirstArrival(
+            TransactionTemplate transaction, String soNumber, String branchWarehouseCode,
+            ArrivalProgress prepared, String attemptId
+    ) {
+        transaction.executeWithoutResult(status -> {
+            SalesOrder order = salesOrderRepository
+                    .findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
+                    .orElseThrow(SalesOrderNotFoundException::new);
+            ArrivalProgress saved = requireSameArrivalProgress(order, prepared);
+            if (!saved.pendingAttempts().equals(Set.of(attemptId))) {
+                throw new StockChangeUnavailableException("이전 도착 결과를 아직 확인할 수 없습니다.");
+            }
+            order.clearStockChangeProgress();
+        });
+    }
+
+    private record ArrivalDispatch(
+            ArrivalProgress progress,
+            String attemptId,
+            InventoryStockChangeResponse result
+    ) {
+    }
+
+    private SalesOrderStatus finishArrival(ArrivalDispatch dispatch) {
+        ArrivalProgress prepared = dispatch.progress();
+        InventoryStockChangeRequest firstRequest =
+                jsonMapper.readValue(prepared.requestJson(), InventoryStockChangeRequest.class);
+        InventoryStockChangeResponse result = dispatch.result();
+        validateStockChangeResult(firstRequest, result, "도착");
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return transaction.execute(status -> {
+            SalesOrder order = salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(
+                            firstRequest.orderNo(), firstRequest.warehouseCode())
+                    .orElseThrow(SalesOrderNotFoundException::new);
+            ArrivalProgress saved = requireSameArrivalProgress(order, dispatch.progress());
+            if (!saved.pendingAttempts().contains(dispatch.attemptId())) {
+                throw new SalesOrderStatusConflictException("도착 시도 정보가 변경되었습니다.");
+            }
+
+            SalesDelivery delivery = salesDeliveryRepository.findById(order.getId())
+                    .orElseThrow(() -> new SalesOrderStatusConflictException("출고 기록을 찾을 수 없습니다."));
+            if (delivery.getShippedDate() == null || delivery.getReceivedDate() != null
+                    || delivery.getReceivedBy() != null || delivery.getReceivedAt() != null) {
+                throw new SalesOrderStatusConflictException("도착을 확정할 수 없는 배송 기록입니다.");
+            }
+
+            applyArrivalQuantities(order, firstRequest.lines());
+            LocalDateTime receivedAt = result.processedAt().atZoneSameInstant(SEOUL_ZONE).toLocalDateTime();
+            delivery.recordArrival(firstRequest.actor().employeeNumber(), firstRequest.businessDate(),
+                    receivedAt, saved.reasonCode(), saved.note());
+            order.completeArrival();
+            return order.getStatus();
+        });
+    }
+
+    private ArrivalProgress requireSameArrivalProgress(SalesOrder order, ArrivalProgress expected) {
+        String savedJson = order.getInventoryRequest();
+        if (order.getStatus() != SalesOrderStatus.SHIPPED || savedJson == null
+                || !SalesOrder.ARRIVAL_CHANGE_TYPE.equals(order.getInventoryChangeType())) {
+            throw new SalesOrderStatusConflictException("도착 진행 정보가 변경되었습니다.");
+        }
+
+        ArrivalProgress saved = jsonMapper.readValue(savedJson, ArrivalProgress.class);
+        if (!expected.generation().equals(saved.generation())
+                || !expected.requestJson().equals(saved.requestJson())
+                || !Objects.equals(expected.reasonCode(), saved.reasonCode())
+                || !Objects.equals(expected.note(), saved.note())
+                || !Objects.equals(expected.keyMismatch(), saved.keyMismatch())
+                || saved.pendingAttempts() == null) {
+            throw new SalesOrderStatusConflictException("도착 진행 정보가 변경되었습니다.");
+        }
+        return saved;
+    }
+
+    private void applyArrivalQuantities(SalesOrder order, List<InventoryStockChangeRequest.Line> firstLines) {
+        Map<Integer, InventoryStockChangeRequest.Line> remaining = new HashMap<>();
+        for (InventoryStockChangeRequest.Line line : firstLines) {
+            remaining.put(line.lineNo(), line);
+        }
+        for (SalesOrderLine orderLine : salesOrderLineRepository.findAllBySoIdOrderByLineNoAsc(order.getId())) {
+            InventoryStockChangeRequest.Line received = remaining.remove(orderLine.getLineNo());
+            if (received == null || !orderLine.getSku().equals(received.sku())
+                    || received.quantity() < 0 || received.quantity() > orderLine.getOrderedQuantity()) {
+                throw new SalesOrderStatusConflictException("저장된 주문 품목이 최초 도착 요청과 일치하지 않습니다.");
+            }
+            orderLine.recordArrival(received.quantity());
+        }
+        if (!remaining.isEmpty()) {
+            throw new SalesOrderStatusConflictException("저장된 주문 품목이 최초 도착 요청과 일치하지 않습니다.");
+        }
+    }
+
+    private Optional<PendingArrival> findPendingArrival(
+            TransactionTemplate transaction, String soNumber, String branchWarehouseCode,
+            SalesOrderArrivalRequest request
+    ) {
+        return transaction.execute(status -> {
+            SalesOrder order = salesOrderRepository
+                    .findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
+                    .orElseThrow(SalesOrderNotFoundException::new);
+
+            if (order.getStatus() != SalesOrderStatus.SHIPPED) {
+                throw new SalesOrderStatusConflictException("출고 완료 상태의 발주만 도착을 확정할 수 있습니다.");
+            }
+
+            String changeType = order.getInventoryChangeType();
+            String progressJson = order.getInventoryRequest();
+            if (changeType == null && progressJson == null) {
+                return Optional.empty();
+            }
+            if (!SalesOrder.ARRIVAL_CHANGE_TYPE.equals(changeType) || progressJson == null) {
+                throw new SalesOrderStatusConflictException("도착 진행 정보를 확인할 수 없습니다.");
+            }
+
+            ArrivalProgress progress = jsonMapper.readValue(progressJson, ArrivalProgress.class);
+            if (progress.pendingAttempts() == null || progress.pendingAttempts().isEmpty()) {
+                throw new SalesOrderStatusConflictException("도착 시도 정보를 확인할 수 없습니다.");
+            }
+            InventoryStockChangeRequest firstRequest =
+                    jsonMapper.readValue(progress.requestJson(), InventoryStockChangeRequest.class);
+            requireSameArrivalInput(request, progress, firstRequest);
+            if (progress.keyMismatch() != null) {
+                throw new StockChangeRejectedException(422, progress.keyMismatch());
+            }
+            return Optional.of(new PendingArrival(progress, firstRequest));
+        });
+    }
+
+    private void requireSameArrivalInput(
+            SalesOrderArrivalRequest request, ArrivalProgress progress,
+            InventoryStockChangeRequest firstRequest
+    ) {
+        if (!Objects.equals(request.receivedDate(), firstRequest.businessDate())
+                || !Objects.equals(request.arrivalDifferenceReasonCode(), progress.reasonCode())
+                || !Objects.equals(request.arrivalDifferenceNote(), progress.note())) {
+            throw new SalesOrderStatusConflictException("최초 도착 요청과 같은 날짜와 차이 정보를 입력해 주세요.");
+        }
+
+        Map<Integer, Integer> firstQuantities = new HashMap<>();
+        for (InventoryStockChangeRequest.Line line : firstRequest.lines()) {
+            firstQuantities.put(line.lineNo(), line.quantity());
+        }
+
+        for (SalesOrderArrivalRequest.Line line : request.lines()) {
+            Integer firstQuantity = firstQuantities.remove(line.lineNo());
+            if (firstQuantity == null || !firstQuantity.equals(line.receivedQuantity())) {
+                throw new SalesOrderStatusConflictException("최초 도착 요청과 같은 품목과 수량을 입력해 주세요.");
+            }
+        }
+        if (!firstQuantities.isEmpty()) {
+            throw new SalesOrderStatusConflictException("최초 도착 요청의 모든 품목을 입력해 주세요.");
+        }
+    }
+
+    private Optional<InventoryStockChangeResponse> lookupAppliedArrival(
+            InventoryStockChangeClient client, String soNumber
+    ) {
+        InventoryStockChangeResultResponse lookup =
+                client.findResult(soNumber, SalesOrder.ARRIVAL_CHANGE_TYPE);
+        return lookup.status() == InventoryStockChangeResultResponse.Status.APPLIED
+                ? Optional.of(lookup.result()) : Optional.empty();
+    }
+
+    public SalesOrderStatus arriveSalesOrder(
+            String soNumber, String branchWarehouseCode, SalesOrderArrivalRequest request,
+            InventoryStockChangeRequest.Actor actor
+    ) {
+        salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchWarehouseCode)
+                .orElseThrow(SalesOrderNotFoundException::new);
+
+        return withArrivalLock(soNumber, () -> {
+            TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+            Optional<PendingArrival> pending = findPendingArrival(transaction, soNumber, branchWarehouseCode, request);
+            InventoryStockChangeClient client = inventoryStockChangeClient.orElseThrow(
+                    () -> new StockChangeUnavailableException("Inventory 재고 변경 설정을 확인해 주세요."));
+            try {
+                if (pending.isEmpty()) {
+                    return finishArrival(dispatchFirstArrival(
+                            transaction, client, soNumber, branchWarehouseCode, request, actor));
+                }
+                return recoverArrival(transaction, client, pending.get());
+            } catch (StockChangeRejectedException rejection) {
+                if (isStockChangeKeyMismatch(rejection)) {
+                    recordArrivalKeyMismatch(transaction, soNumber, branchWarehouseCode, rejection.getError());
+                    logArrivalKeyMismatch(client, soNumber);
+                }
+                throw rejection;
+            }
+        });
+    }
+
+    private SalesOrderStatus withArrivalLock(String soNumber, Supplier<SalesOrderStatus> action) {
+        String sql = "SELECT pg_try_advisory_lock(hashtextextended(?, 0))";
+        Connection connection = null;
+        try {
+            connection = DriverManager.getConnection(
+                    arrivalLockDataSource.determineUrl(),
+                    arrivalLockDataSource.determineUsername(),
+                    arrivalLockDataSource.determinePassword());
+            try (var statement = connection.prepareStatement(sql)) {
+                statement.setString(1, "sales:arrival:" + soNumber);
+                statement.setQueryTimeout(5);
+                try (var result = statement.executeQuery()) {
+                    if (!result.next() || !result.getBoolean(1)) {
+                        throw new SalesOrderStatusConflictException("이미 도착 처리 중인 발주입니다.");
+                    }
+                }
+            }
+            return action.get();
+        } catch (SQLException error) {
+            throw new IllegalStateException("도착 처리 잠금을 확인할 수 없습니다.", error);
+        } finally {
+            if (connection != null) {
+                try {
+                    connection.close();
+                } catch (SQLException error) {
+                    log.warn("도착 잠금 연결 정리 실패. 주문번호={}", soNumber, error);
+                }
+            }
+        }
+    }
+
+    private SalesOrderStatus recoverArrival(
+            TransactionTemplate transaction, InventoryStockChangeClient client, PendingArrival pending
+    ) {
+        String soNumber = pending.firstRequest().orderNo();
+        Optional<InventoryStockChangeResponse> applied = lookupAppliedArrival(client, soNumber);
+        if (applied.isPresent()) {
+            String previousAttemptId = pending.progress().pendingAttempts().iterator().next();
+            return finishArrival(new ArrivalDispatch(pending.progress(), previousAttemptId, applied.get()));
+        }
+
+        Supplier<InventoryStockChangeResponse> resend = client.prepareChange(pending.progress().requestJson());
+        String attemptId = recordArrivalRetry(transaction, pending);
+        InventoryStockChangeResponse result;
+        try {
+            result = sendArrivalWithLookup(client, soNumber, resend);
+        } catch (StockChangeRejectedException rejection) {
+            if (isStockChangeKeyMismatch(rejection)) {
+                throw rejection;
+            }
+            throw new StockChangeUnavailableException("이전 도착 결과를 아직 확인할 수 없습니다.", rejection);
+        }
+        return finishArrival(new ArrivalDispatch(pending.progress(), attemptId, result));
+    }
+
+    private String recordArrivalRetry(TransactionTemplate transaction, PendingArrival pending) {
+        String attemptId = UUID.randomUUID().toString();
+        transaction.executeWithoutResult(status -> {
+            InventoryStockChangeRequest request = pending.firstRequest();
+            SalesOrder order = salesOrderRepository
+                    .findForUpdateBySoNumberAndToWarehouseCode(request.orderNo(), request.warehouseCode())
+                    .orElseThrow(SalesOrderNotFoundException::new);
+            ArrivalProgress saved = requireSameArrivalProgress(order, pending.progress());
+
+            order.saveArrivalProgress(jsonMapper.writeValueAsString(saved.withAttempt(attemptId)));
+        });
+        return attemptId;
+    }
+
+    private void recordArrivalKeyMismatch(
+            TransactionTemplate transaction, String soNumber, String branchWarehouseCode, ApiResponse.ErrorBody error
+    ) {
+        transaction.executeWithoutResult(status -> {
+            SalesOrder order = salesOrderRepository.findForUpdateBySoNumberAndToWarehouseCode(
+                            soNumber, branchWarehouseCode)
+                    .orElseThrow(SalesOrderNotFoundException::new);
+            if (order.getStatus() != SalesOrderStatus.SHIPPED
+                    || !SalesOrder.ARRIVAL_CHANGE_TYPE.equals(order.getInventoryChangeType())
+                    || order.getInventoryRequest() == null) {
+                throw new SalesOrderStatusConflictException("도착 진행 정보가 변경되었습니다.");
+            }
+
+            ArrivalProgress saved = jsonMapper.readValue(order.getInventoryRequest(), ArrivalProgress.class);
+            // The result lookup cannot verify differences in the original actor.
+            order.saveArrivalProgress(jsonMapper.writeValueAsString(saved.withKeyMismatch(error)));
+        });
+    }
+
+    private void logArrivalKeyMismatch(InventoryStockChangeClient client, String soNumber) {
+        try {
+            var lookup = client.findResult(soNumber, SalesOrder.ARRIVAL_CHANGE_TYPE);
+            log.warn("Inventory 도착 본문 충돌. 주문번호={}, 결과 조회={}", soNumber, lookup.status());
+        } catch (StockChangeUnavailableException error) {
+            log.warn("Inventory 도착 본문 충돌 후 결과 조회 실패. 주문번호={}", soNumber);
+        }
+    }
+
+    private record PendingArrival(ArrivalProgress progress, InventoryStockChangeRequest firstRequest) {
+    }
+
+    public static class InvalidArrivalRequestException extends IllegalArgumentException {
+        private final String field;
+
+        public InvalidArrivalRequestException(String field, String message) {
+            super(message);
+            this.field = field;
+        }
+
+        public String getField() {
+            return field;
         }
     }
 
@@ -923,20 +1436,24 @@ public class SalesOrderService {
             if (!item.active()) {
                 throw new InvalidCreateRequestException(field, "활성 부품만 발주할 수 있습니다.");
             }
-            if (item.name() == null || item.name().isBlank() || item.name().length() > 200
-                    || item.unit() == null || item.unit().isBlank() || item.unit().length() > 8
-                    || item.unitPrice() == null || item.unitPrice() < 0) {
-                throw new ItemLookupUnavailableException("Item 응답에 저장할 부품 정보가 올바르지 않습니다.");
-            }
-
-            preparedLines.add(new PreparedCreateLine(
-                    line.sku(), line.quantity(), item.name(), item.unit(), BigDecimal.valueOf(item.unitPrice())
-            ));
+            preparedLines.add(snapshotCreateLine(item, line.quantity()));
         }
         return List.copyOf(preparedLines);
     }
 
-    private Map<String, LookupItem> lookupItemsBySku(List<String> skus) {
+    static PreparedCreateLine snapshotCreateLine(LookupItem item, int quantity) {
+        if (item.name() == null || item.name().isBlank() || item.name().length() > 200
+                || item.unit() == null || item.unit().isBlank() || item.unit().length() > 8
+                || item.unitPrice() == null || item.unitPrice() < 0) {
+            throw new ItemLookupUnavailableException("Item 응답에 저장할 부품 정보가 올바르지 않습니다.");
+        }
+
+        return new PreparedCreateLine(
+                item.sku(), quantity, item.name(), item.unit(), BigDecimal.valueOf(item.unitPrice())
+        );
+    }
+
+    Map<String, LookupItem> lookupItemsBySku(List<String> skus) {
         ItemLookupResponse result = itemLookupClient
                 .orElseThrow(() -> new ItemLookupUnavailableException("Item 서비스 조회가 설정되지 않았습니다."))
                 .lookup(skus);
@@ -960,7 +1477,7 @@ public class SalesOrderService {
         return itemsBySku;
     }
 
-    private record PreparedCreateLine(String sku, int quantity, String name, String unit, BigDecimal unitPrice) {
+    record PreparedCreateLine(String sku, int quantity, String name, String unit, BigDecimal unitPrice) {
     }
 
     private static List<SalesOrderCreateRequest.Line> normalizeCreateLines(

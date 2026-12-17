@@ -53,4 +53,14 @@ public class SalesDelivery {
         this.shippedDate = shippedDate;
         this.shippedAt = shippedAt;
     }
+
+    public void recordArrival(
+            String receivedBy, LocalDate receivedDate, LocalDateTime receivedAt, String reasonCode, String note
+    ) {
+        this.receivedBy = receivedBy;
+        this.receivedDate = receivedDate;
+        this.receivedAt = receivedAt;
+        this.arrivalDifferenceReasonCode = reasonCode;
+        this.arrivalDifferenceNote = note;
+    }
 }

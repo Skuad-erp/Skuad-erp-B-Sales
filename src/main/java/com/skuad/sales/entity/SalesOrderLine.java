@@ -53,4 +53,8 @@ public class SalesOrderLine {
         this.orderedQuantity = orderedQuantity;
         this.receivedQuantity = 0;
     }
+
+    public void recordArrival(int quantity) {
+        this.receivedQuantity = quantity;
+    }
 }

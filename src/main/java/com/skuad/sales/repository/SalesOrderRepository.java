@@ -59,6 +59,26 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     Optional<SalesOrder> findBySoNumberAndToWarehouseCode(String soNumber, String toWarehouseCode);
 
     @Query(value = """
+            SELECT so.so_number
+            FROM sales_orders so
+            WHERE so.to_warehouse_code = :warehouseCode
+              AND so.status IN ('REQUESTED', 'APPROVED', 'SHIPPED')
+              AND EXISTS (
+                  SELECT 1
+                  FROM sales_order_lines sol
+                  WHERE sol.so_id = so.id
+                    AND sol.sku = :sku
+              )
+            ORDER BY so.id ASC
+            LIMIT 1
+            FOR UPDATE OF so
+            """, nativeQuery = true)
+    Optional<String> findInProgressSoNumberForUpdate(
+            @Param("warehouseCode") String warehouseCode,
+            @Param("sku") String sku
+    );
+
+    @Query(value = """
             SELECT EXISTS (
                 SELECT 1
                 FROM sales_orders

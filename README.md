@@ -66,7 +66,7 @@ docker run --rm -e SERVER_ADDRESS=0.0.0.0 -p 127.0.0.1:18085:8080 sales:local
 
 PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니다. `main` 반영 후 CI에 성공하면 `ghcr.io/skuad-erp/sales:<커밋 SHA>`로 이미지를 발행합니다.
 
-## 발주 출고 배포와 롤백
+## 발주 출고·도착 배포와 롤백
 
 출고 API는 기존 `inventory_request` JSONB에 최초 Inventory 요청 본문과 결과가 미확정인 전송 목록을 저장합니다. 모든 전송이 재고 미반영으로 끝났을 때 진행 정보를 비웁니다.
 
@@ -78,10 +78,11 @@ PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니�
 2. 미확정 출고가 남아 있어도 현재 버전을 정지하고, 복구 가능한 버전의 모든 인스턴스를 `SALES_SHIPMENT_START_ENABLED=false`로 실행합니다. 복구 모드가 적용된 뒤 출고 경로를 열면 기존 요청만 재시도할 수 있습니다. `NOT_APPLIED`는 조회 시점의 결과이므로 진행 정보를 보존합니다.
 3. 복구가 끝난 뒤 이 버전에서 신규 출고를 다시 받으려면 모든 인스턴스를 `SALES_SHIPMENT_START_ENABLED=true`로 실행합니다.
 
-### 출고 복구 기능이 없는 이미지로 롤백
+### 출고 또는 도착 복구 기능이 없는 이미지로 롤백
 
-1. 복구 가능한 버전에서 미확정 출고 처리를 마칩니다. 이미지 교체 직전에 출고 유입을 다시 차단하고 이미 수락한 재시도가 끝날 때까지 기다립니다.
-2. Sales가 사용하는 호스트·포트·DB 이름·사용자를 각각 `PGHOST`·`PGPORT`·`PGDATABASE`·`PGUSER`에 설정합니다. `SALES_DB_SCHEMA`에는 Sales JDBC 연결에서 아래 조회로 확인한 스키마 이름을 지정합니다. 팀 기본값은 `public`입니다.
+1. 출고와 도착을 복구할 수 있는 Sales 버전을 유지하고 미확정 `SO_SHIP`·`SO_ARRIVE`를 처리합니다. `NOT_APPLIED`는 조회 시점의 미반영 결과입니다. 이전 전송의 미반영과 실행 종료가 모두 확인될 때까지 진행 정보를 유지합니다.
+2. 이미지 교체 직전에 Gateway·프록시와 Sales에 직접 접근하는 경로에서 `POST /api/sales-orders/{soNumber}/ship`과 `POST /api/sales-orders/{soNumber}/arrive` 유입을 모두 차단합니다. 신규 요청과 재시도를 모두 차단한 뒤 이미 수락한 호출이 끝날 때까지 기다립니다.
+3. Sales가 사용하는 호스트·포트·DB 이름·사용자를 각각 `PGHOST`·`PGPORT`·`PGDATABASE`·`PGUSER`에 설정합니다. `SALES_DB_SCHEMA`에는 Sales JDBC 연결에서 아래 조회로 확인한 스키마 이름을 지정합니다. 팀 기본값은 `public`입니다.
 
    ```sql
    SELECT table_schema.nspname AS sales_db_schema
@@ -90,7 +91,7 @@ PR에서는 Gradle 빌드·테스트와 Docker 이미지 빌드를 검사합니�
    WHERE table_info.oid = pg_catalog.to_regclass('sales_orders');
    ```
 
-3. 아래 검사에서 종료 코드가 0일 때만 이전 이미지로 전환합니다. 이전 이미지가 기동하고 헬스 체크를 통과할 때까지 출고 유입 차단을 유지합니다. 초안 마이그레이션 이력이 있는 DB에서는 아래 Flyway 설정도 적용합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
+4. 두 경로를 차단한 상태에서 이미지 교체 직전에 아래 검사를 실행합니다. 미확정 출고나 도착이 남아 있으면 복구 가능한 버전에서 처리한 후 다시 차단하고 검사합니다. 종료 코드가 0일 때만 이전 이미지로 전환합니다. 이전 이미지가 헬스 체크를 통과할 때까지 두 경로의 유입 차단을 유지하고, 이후에는 이전 이미지에서 지원하는 경로만 엽니다. 초안 마이그레이션 이력이 있는 DB에서는 아래 Flyway 설정도 적용합니다. [팀 요구사항 명세서](https://app.notion.com/p/423963b593c9805d9a11e219912c8644) · [팀 API 명세서](https://app.notion.com/p/API-423963b593c980f0ae1fd714936975fd)
 
 ```bash
 psql -X --set=ON_ERROR_STOP=1 --set=sales_schema="${SALES_DB_SCHEMA:?Sales DB schema}" \
@@ -98,12 +99,14 @@ psql -X --set=ON_ERROR_STOP=1 --set=sales_schema="${SALES_DB_SCHEMA:?Sales DB sc
   --dbname="${PGDATABASE:?Sales DB name}" --username="${PGUSER:?Sales DB user}" <<'SQL'
 BEGIN READ ONLY;
 SELECT EXISTS (
-    SELECT 1 FROM :"sales_schema".sales_orders WHERE inventory_change_type = 'SO_SHIP'
-) AS has_pending_shipments \gset
-\if :has_pending_shipments
+    SELECT 1
+    FROM :"sales_schema".sales_orders
+    WHERE inventory_change_type IN ('SO_SHIP', 'SO_ARRIVE')
+) AS has_pending_stock_changes \gset
+\if :has_pending_stock_changes
 DO $$
 BEGIN
-    RAISE EXCEPTION 'Unresolved Sales shipments';
+    RAISE EXCEPTION 'Unresolved Sales shipments or arrivals';
 END
 $$;
 \endif
