@@ -15,6 +15,7 @@ import com.skuad.sales.entity.SalesOrderStatus;
 import com.skuad.sales.entity.SalesOrderUrgency;
 import com.skuad.sales.exception.SalesOrderNotFoundException;
 import com.skuad.sales.repository.*;
+import com.skuad.sales.service.SalesOrderService.InvalidListRequestException;
 import com.skuad.sales.service.SalesOrderService.PreparedCreateLine;
 import com.skuad.sales.service.SalesOrderService.Requester;
 import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictException;
@@ -270,6 +271,31 @@ class SalesOrderServiceTest {
 
         verify(salesOrderRepository).countListRows(eq(LocalDate.of(2026, 9, 12)), eq(endDate),
                 anyList(), eq(""), eq(true), eq(""), any(String[].class), eq(false), any(LocalDate.class));
+    }
+
+    @Test
+    void acceptsAnInclusiveListPeriodOf365Days() {
+        LocalDate start = LocalDate.of(2026, 1, 1);
+        LocalDate end = LocalDate.of(2026, 12, 31);
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+
+        salesOrderService.listSalesOrders(new SalesOrderListRequest(null, null, null, null),
+                start, end, null, null, null, false);
+
+        verify(salesOrderRepository).countListRows(eq(start), eq(end), anyList(), eq(""), eq(true),
+                eq(""), any(String[].class), eq(false), any(LocalDate.class));
+    }
+
+    @Test
+    void rejectsAnInclusiveListPeriodOf366Days() {
+        var request = new SalesOrderListRequest(null, null, null, null);
+
+        InvalidListRequestException error = assertThrows(InvalidListRequestException.class,
+                () -> salesOrderService.listSalesOrders(request, LocalDate.of(2026, 1, 1),
+                        LocalDate.of(2027, 1, 1), null, null, null, false));
+
+        assertEquals("endDate", error.getField());
+        verifyNoInteractions(salesOrderRepository, transactionManager);
     }
 
     @Test
