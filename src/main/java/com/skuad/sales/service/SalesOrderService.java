@@ -67,7 +67,7 @@ public class SalesOrderService {
 
     private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
     private static final int DEFAULT_PERIOD_DAYS = 90;
-    private static final int MAX_LOOKBACK_DAYS = 365;
+    private static final int MAX_LIST_PERIOD_DAYS = 365;
     private static final LocalDate MIN_LIST_DATE = LocalDate.of(1, 1, 1);
     private static final LocalDate MAX_LIST_DATE = LocalDate.of(9999, 12, 31);
     private static final Pattern CREATE_SKU_PATTERN = Pattern.compile("[A-Z0-9-]{1,50}");
@@ -1442,7 +1442,8 @@ public class SalesOrderService {
         if (start.isAfter(end)) {
             throw new InvalidListRequestException(rangeField, "시작일은 종료일보다 늦을 수 없습니다.");
         }
-        if (ChronoUnit.DAYS.between(start, end) > MAX_LOOKBACK_DAYS) {
+        long periodDays = ChronoUnit.DAYS.between(start, end) + 1;
+        if (periodDays > MAX_LIST_PERIOD_DAYS) {
             throw new InvalidListRequestException(rangeField, "조회 기간은 최대 365일입니다.");
         }
 
