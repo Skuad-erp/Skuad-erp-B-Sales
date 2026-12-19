@@ -84,6 +84,12 @@ public class SalesOrder {
     @Column(name = "inventory_request", columnDefinition = "jsonb")
     private String inventoryRequest;
 
+    @Column(name = "shipment_retry_unresolved", nullable = false)
+    private boolean shipmentRetryUnresolved;
+
+    @Column(name = "shipment_cancellation_pending", nullable = false)
+    private boolean shipmentCancellationPending;
+
     @Column(length = 500)
     private String note;
 
@@ -139,6 +145,16 @@ public class SalesOrder {
     public void clearStockChangeProgress() {
         this.inventoryChangeType = null;
         this.inventoryRequest = null;
+        this.shipmentRetryUnresolved = false;
+        this.shipmentCancellationPending = false;
+    }
+
+    public void markShipmentRetryUnresolved() {
+        this.shipmentRetryUnresolved = true;
+    }
+
+    public void markShipmentCancellationPending() {
+        this.shipmentCancellationPending = true;
     }
 
     public void completeShipment() {

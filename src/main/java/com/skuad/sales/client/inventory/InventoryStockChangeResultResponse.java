@@ -6,6 +6,7 @@ public record InventoryStockChangeResultResponse(
 ) {
     public enum Status {
         APPLIED,
-        NOT_APPLIED
+        NOT_APPLIED,
+        VOIDED
     }
 }

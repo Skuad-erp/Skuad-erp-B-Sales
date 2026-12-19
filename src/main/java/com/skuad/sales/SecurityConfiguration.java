@@ -56,7 +56,7 @@ class SecurityConfiguration {
         };
         AccessDeniedHandler denied = (request, response, exception) ->
                 writeError(response, jsonMapper, HttpStatus.FORBIDDEN,
-                        "AUTH_ACCESS_DENIED", "이 기능을 사용할 권한이 없습니다.");
+                        "AUTH_ACCESS_DENIED", "접근 권한이 없습니다.");
         var outboundStatus = PathPatternRequestMatcher.pathPattern(HttpMethod.GET,
                 "/internal/sales/warehouses/{warehouseCode}/outbound-status");
         var autoReplenish = PathPatternRequestMatcher.pathPattern(HttpMethod.POST,
@@ -138,7 +138,7 @@ class SecurityConfiguration {
         AuthenticationEntryPoint unauthorized = (request, response, exception) -> {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
             writeError(response, jsonMapper, HttpStatus.UNAUTHORIZED,
-                    "AUTH_ACCESS_TOKEN_INVALID", "유효한 로그인 토큰이 필요합니다.");
+                    "AUTH_ACCESS_TOKEN_INVALID", "인증이 필요합니다. 다시 로그인해 주세요.");
         };
 
         var dashboardRoute = PathPatternRequestMatcher.pathPattern("/api/sales/dashboard");
@@ -280,12 +280,12 @@ class SecurityConfiguration {
         if (authentication instanceof JwtAuthenticationToken user
                 && "PENDING".equals(user.getToken().getClaimAsString("status"))) {
             writeError(response, jsonMapper, HttpStatus.FORBIDDEN,
-                    "AUTH_PASSWORD_CHANGE_REQUIRED", "비밀번호를 먼저 변경해 주세요.");
+                    "AUTH_PASSWORD_CHANGE_REQUIRED", "비밀번호를 변경한 후 이용해 주세요.");
             return;
         }
 
         writeError(response, jsonMapper, HttpStatus.FORBIDDEN,
-                "AUTH_ACCESS_DENIED", "이 기능을 사용할 권한이 없습니다.");
+                "AUTH_ACCESS_DENIED", "접근 권한이 없습니다.");
     }
 
     private void writeError(HttpServletResponse response, JsonMapper jsonMapper,

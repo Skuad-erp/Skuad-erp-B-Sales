@@ -1,6 +1,7 @@
 package com.skuad.sales.client.inventory;
 
 import com.skuad.sales.client.ServiceAuthenticatedClient;
+import com.skuad.sales.client.inventory.InventoryStockChangeResultResponse.Status;
 import com.skuad.sales.dto.ApiResponse;
 import lombok.Getter;
 import org.springframework.beans.factory.annotation.Value;
@@ -78,6 +79,22 @@ public class InventoryStockChangeClient {
         }
     }
 
+    public InventoryStockChangeResultResponse voidChange(String orderNo, String changeType) {
+        try {
+            return serviceClient.exchange(
+                    client -> client.post().uri(STOCK_CHANGES + "/{orderNo}/{changeType}/void", orderNo, changeType),
+                    (request, response) -> {
+                        InventoryStockChangeResultResponse result = readResultResponse(response);
+                        if (result.status() == Status.NOT_APPLIED) {
+                            throw new StockChangeUnavailableException("Inventory 재고 변경 차단 결과가 확정되지 않았습니다.");
+                        }
+                        return result;
+                    });
+        } catch (OAuth2AuthorizationException | RestClientException | IllegalArgumentException e) {
+            throw new StockChangeUnavailableException("Inventory 재고 변경 차단 결과를 확인할 수 없습니다.", e);
+        }
+    }
+
     private InventoryStockChangeResponse readChangeResponse(
             ConvertibleClientHttpResponse response
     ) throws IOException {
@@ -99,9 +116,7 @@ public class InventoryStockChangeClient {
             ConvertibleClientHttpResponse response
     ) throws IOException {
         InventoryStockChangeResultResponse data = readData(response, RESULT_RESPONSE);
-        if (data.status() == null
-                || (data.status() == InventoryStockChangeResultResponse.Status.APPLIED && data.result() == null)
-                || (data.status() == InventoryStockChangeResultResponse.Status.NOT_APPLIED && data.result() != null)) {
+        if (data.status() == null || (data.status() == Status.APPLIED) != (data.result() != null)) {
             throw new StockChangeUnavailableException("Inventory 재고 변경 결과의 응답 형식이 올바르지 않습니다.");
         }
         return data;
