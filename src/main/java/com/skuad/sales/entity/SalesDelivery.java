@@ -19,6 +19,9 @@ public class SalesDelivery {
     @Column(name = "shipped_by", length = 32)
     private String shippedBy;
 
+    @Column(name = "shipped_by_name_snapshot", columnDefinition = "text")
+    private String shippedByNameSnapshot;
+
     @Column(name = "shipped_at")
     private LocalDateTime shippedAt;
 
@@ -27,6 +30,9 @@ public class SalesDelivery {
 
     @Column(name = "received_by", length = 32)
     private String receivedBy;
+
+    @Column(name = "received_by_name_snapshot", columnDefinition = "text")
+    private String receivedByNameSnapshot;
 
     @Column(name = "received_at")
     private LocalDateTime receivedAt;
@@ -46,18 +52,22 @@ public class SalesDelivery {
 
     public void recordShipment(
             String shippedBy,
+            String shippedByName,
             LocalDate shippedDate,
             LocalDateTime shippedAt
     ) {
         this.shippedBy = shippedBy;
+        this.shippedByNameSnapshot = shippedByName;
         this.shippedDate = shippedDate;
         this.shippedAt = shippedAt;
     }
 
     public void recordArrival(
-            String receivedBy, LocalDate receivedDate, LocalDateTime receivedAt, String reasonCode, String note
+            String receivedBy, String receivedByName, LocalDate receivedDate, LocalDateTime receivedAt,
+            String reasonCode, String note
     ) {
         this.receivedBy = receivedBy;
+        this.receivedByNameSnapshot = receivedByName;
         this.receivedDate = receivedDate;
         this.receivedAt = receivedAt;
         this.arrivalDifferenceReasonCode = reasonCode;

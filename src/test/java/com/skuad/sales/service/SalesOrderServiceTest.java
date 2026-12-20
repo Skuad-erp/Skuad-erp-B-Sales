@@ -1,5 +1,6 @@
 package com.skuad.sales.service;
 
+import com.skuad.sales.client.inventory.InventoryStockChangeRequest.Actor;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.SearchUnavailableException;
 import com.skuad.sales.client.inventory.InventoryWarehouseClient.StockLookupUnavailableException;
@@ -9,6 +10,7 @@ import com.skuad.sales.client.item.ItemLookupClient.ItemLookupResponse;
 import com.skuad.sales.client.item.ItemLookupClient.LookupItem;
 import com.skuad.sales.dto.SalesOrderDetailResponse;
 import com.skuad.sales.dto.SalesOrderListRequest;
+import com.skuad.sales.entity.SalesDelivery;
 import com.skuad.sales.entity.SalesOrder;
 import com.skuad.sales.entity.SalesOrderLine;
 import com.skuad.sales.entity.SalesOrderStatus;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -117,6 +120,58 @@ class SalesOrderServiceTest {
                 () -> salesOrderService.getBranchSalesOrder(soNumber, branchCode));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = SalesOrderStatus.class, names = {"CANCELED", "RECEIVED"})
+    void exposesActorNamesOnHeadquartersAndOwnBranchDetails(SalesOrderStatus status)
+            throws ReflectiveOperationException {
+        String soNumber = "SO-2026-0012";
+        String branchCode = "WH-BR-001";
+        var time = LocalDateTime.of(2026, 12, 17, 9, 30);
+        SalesOrder order = SalesOrder.builder()
+                .soNumber(soNumber)
+                .fromWarehouseCode("WH-HQ-001")
+                .toWarehouseCode(branchCode)
+                .requestedBy("BR002")
+                .requesterNameSnapshot("요청자")
+                .requestedAt(time)
+                .build();
+        var id = SalesOrder.class.getDeclaredField("id");
+        id.setAccessible(true);
+        id.set(order, 1L);
+        order.approve("HQ001", "승인자", time.plusHours(1));
+
+        if (status == SalesOrderStatus.CANCELED) {
+            order.cancel("BR003", "취소자", time.plusHours(2));
+        } else {
+            var delivery = new SalesDelivery(order.getId());
+            delivery.recordShipment("HQ002", "출고자", time.toLocalDate(), time.plusHours(2));
+            order.completeShipment();
+            delivery.recordArrival("BR004", "수령자", time.toLocalDate(), time.plusHours(3), null, null);
+            order.completeArrival();
+            when(salesDeliveryRepository.findById(order.getId())).thenReturn(Optional.of(delivery));
+        }
+
+        when(salesOrderRepository.findBySoNumber(soNumber)).thenReturn(Optional.of(order));
+        when(salesOrderRepository.findBySoNumberAndToWarehouseCode(soNumber, branchCode))
+                .thenReturn(Optional.of(order));
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+
+        SalesOrderDetailResponse detail = salesOrderService.getSalesOrder(soNumber);
+
+        assertEquals(detail, salesOrderService.getBranchSalesOrder(soNumber, branchCode));
+        assertEquals("요청자", detail.requesterName());
+        assertEquals("승인자", detail.approvedByName());
+        if (status == SalesOrderStatus.CANCELED) {
+            assertEquals("취소자", detail.canceledByName());
+            assertNull(detail.shippedByName());
+            assertNull(detail.receivedByName());
+        } else {
+            assertNull(detail.canceledByName());
+            assertEquals("출고자", detail.shippedByName());
+            assertEquals("수령자", detail.receivedByName());
+        }
+    }
+
     @Test
     void rejectsCancellationWhenOrderIsOutsideTheLockedBranchScope() {
         String soNumber = "SO-2026-0001";
@@ -125,7 +180,7 @@ class SalesOrderServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThrows(SalesOrderNotFoundException.class,
-                () -> salesOrderService.cancelSalesOrder(soNumber, "BR004", branchCode, "BRANCH_MANAGER"));
+                () -> salesOrderService.cancelSalesOrder(soNumber, new Actor("BR004", null), branchCode, "BRANCH_MANAGER"));
         verify(salesOrderRepository).findForUpdateBySoNumberAndToWarehouseCode(soNumber, branchCode);
     }
 
@@ -140,7 +195,8 @@ class SalesOrderServiceTest {
                 .thenReturn(Optional.of(mock(SalesOrder.class)));
 
         assertThrows(AccessDeniedException.class,
-                () -> salesOrderService.cancelSalesOrder(soNumber, employeeNumber, branchCode, "BRANCH_STAFF"));
+                () -> salesOrderService.cancelSalesOrder(
+                        soNumber, new Actor(employeeNumber, null), branchCode, "BRANCH_STAFF"));
         verify(salesOrderRepository).findForUpdateBySoNumberAndToWarehouseCodeAndRequestedBy(
                 soNumber, branchCode, employeeNumber);
     }
@@ -155,6 +211,7 @@ class SalesOrderServiceTest {
         when(order.getSoNumber()).thenReturn(soNumber);
         when(order.getFromWarehouseCode()).thenReturn(warehouseCode);
         when(order.getStatus()).thenReturn(SalesOrderStatus.REJECTED);
+        when(order.getRequestedBy()).thenReturn("BR001");
         when(order.getRejectionReasonCode()).thenReturn("OTHER");
         when(order.getRejectionNote()).thenReturn("요청을 다시 확인해 주세요.");
         when(salesOrderRepository.findBySoNumber(soNumber)).thenReturn(Optional.of(order));
@@ -182,6 +239,12 @@ class SalesOrderServiceTest {
         assertEquals(SalesOrderStatus.REJECTED, detail.status());
         assertEquals("OTHER", detail.rejectionReasonCode());
         assertEquals("요청을 다시 확인해 주세요.", detail.rejectionNote());
+        assertEquals("BR001", detail.requestedBy());
+        assertNull(detail.requesterName());
+        assertNull(detail.approvedByName());
+        assertNull(detail.canceledByName());
+        assertNull(detail.shippedByName());
+        assertNull(detail.receivedByName());
         assertEquals(1, detail.lines().size());
         assertEquals(sku, detail.lines().get(0).sku());
         assertNull(detail.lines().get(0).availableQuantity());
@@ -230,7 +293,7 @@ class SalesOrderServiceTest {
                 Optional.empty(), JsonMapper.builder().build(), shipmentDraftProgressRepository);
 
         assertThrows(SalesOrderStatusConflictException.class,
-                () -> salesOrderService.approveSalesOrder(soNumber, "HQ001"));
+                () -> salesOrderService.approveSalesOrder(soNumber, new Actor("HQ001", null)));
         verifyNoInteractions(transactionManager);
     }
 

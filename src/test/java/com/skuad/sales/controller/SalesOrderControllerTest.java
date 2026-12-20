@@ -59,6 +59,40 @@ class SalesOrderControllerTest {
         assertEquals(response, salesOrderController.submitSalesOrder(request, user).data());
     }
 
+    @Test
+    void passesApprovalActorFromTheAuthenticatedToken() {
+        String soNumber = "SO-2026-0001";
+        Jwt user = Jwt.withTokenValue("test-token")
+                .header("alg", "RS256")
+                .subject("HQ001")
+                .claim("name", "승인 담당자")
+                .build();
+
+        salesOrderController.approveSalesOrder(soNumber, user);
+
+        verify(salesOrderService).approveSalesOrder(soNumber, new Actor("HQ001", "승인 담당자"));
+    }
+
+    @Test
+    void passesCancellationActorAndBranchFromTheAuthenticatedToken() {
+        String soNumber = "SO-2026-0001";
+        String branch = "WH-BR-004";
+        Jwt user = Jwt.withTokenValue("test-token")
+                .header("alg", "RS256")
+                .subject("BR002")
+                .claim("name", "취소 담당자")
+                .claim("status", "ACTIVE")
+                .claim("role", "BRANCH_MANAGER")
+                .claim("tenancy_type", "BRANCH")
+                .claim("tenancy_code", branch)
+                .build();
+
+        salesOrderController.cancelSalesOrder(soNumber, user);
+
+        verify(salesOrderService).cancelSalesOrder(
+                soNumber, new Actor("BR002", "취소 담당자"), branch, "BRANCH_MANAGER");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"BRANCH_MANAGER", "BRANCH_STAFF"})
     void usesBranchScopedLookupForActiveBranchUser(String role) {

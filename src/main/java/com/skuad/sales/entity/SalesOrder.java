@@ -59,6 +59,9 @@ public class SalesOrder {
     @Column(name = "approved_by", length = 32)
     private String approvedBy;
 
+    @Column(name = "approved_by_name_snapshot", columnDefinition = "text")
+    private String approvedByNameSnapshot;
+
     @Column(name = "approved_at")
     private LocalDateTime approvedAt;
 
@@ -67,6 +70,9 @@ public class SalesOrder {
 
     @Column(name = "canceled_by", length = 32)
     private String canceledBy;
+
+    @Column(name = "canceled_by_name_snapshot", columnDefinition = "text")
+    private String canceledByNameSnapshot;
 
     @Column(name = "canceled_at")
     private LocalDateTime canceledAt;
@@ -113,9 +119,10 @@ public class SalesOrder {
         this.note = note;
     }
 
-    public void approve(String approvedBy, LocalDateTime approvedAt) {
+    public void approve(String approvedBy, String approvedByName, LocalDateTime approvedAt) {
         this.status = SalesOrderStatus.APPROVED;
         this.approvedBy = approvedBy;
+        this.approvedByNameSnapshot = approvedByName;
         this.approvedAt = approvedAt;
         this.approvedDate = approvedAt.toLocalDate();
     }
@@ -126,9 +133,10 @@ public class SalesOrder {
         this.rejectionNote = memo;
     }
 
-    public void cancel(String canceledBy, LocalDateTime canceledAt) {
+    public void cancel(String canceledBy, String canceledByName, LocalDateTime canceledAt) {
         this.status = SalesOrderStatus.CANCELED;
         this.canceledBy = canceledBy;
+        this.canceledByNameSnapshot = canceledByName;
         this.canceledAt = canceledAt;
     }
 
