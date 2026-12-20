@@ -4,9 +4,11 @@ import com.skuad.sales.client.inventory.InventoryStockChangeClient;
 import com.skuad.sales.client.inventory.InventoryStockChangeClient.StockChangeRejectedException;
 import com.skuad.sales.client.inventory.InventoryStockChangeClient.StockChangeUnavailableException;
 import com.skuad.sales.client.inventory.InventoryStockChangeRequest;
+import com.skuad.sales.client.inventory.InventoryStockChangeResponse;
 import com.skuad.sales.client.inventory.InventoryStockChangeResultResponse;
 import com.skuad.sales.dto.ApiResponse;
 import com.skuad.sales.dto.SalesOrderShipRequest;
+import com.skuad.sales.entity.SalesDelivery;
 import com.skuad.sales.entity.SalesOrder;
 import com.skuad.sales.entity.SalesOrderLine;
 import com.skuad.sales.entity.SalesOrderStatus;
@@ -18,6 +20,7 @@ import com.skuad.sales.service.SalesOrderService.SalesOrderStatusConflictExcepti
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -26,6 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,7 +86,7 @@ class SalesOrderShipmentTest {
                 .requestedBy("BR002")
                 .requestedAt(SHIPPED_DATE.atStartOfDay())
                 .build();
-        order.approve("HQ003", SHIPPED_DATE.atStartOfDay());
+        order.approve("HQ003", null, SHIPPED_DATE.atStartOfDay());
 
         var id = SalesOrder.class.getDeclaredField("id");
         id.setAccessible(true);
@@ -91,6 +95,33 @@ class SalesOrderShipmentTest {
         when(orders.findForUpdateBySoNumber(ORDER_NUMBER)).thenReturn(Optional.of(order));
         when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
         service = newService();
+    }
+
+    @Test
+    void recoveryByAnotherEmployeeKeepsTheFirstShipmentActor() {
+        givenNewShipmentLines();
+        var replay = new InventoryStockChangeResponse(SalesOrder.SHIPMENT_CHANGE_TYPE, ORDER_NUMBER,
+                order.getFromWarehouseCode(), order.getToWarehouseCode(), SHIPPED_DATE,
+                SHIPPED_DATE.atStartOfDay().atOffset(ZoneOffset.ofHours(9)), true,
+                List.of(new InventoryStockChangeResponse.LineResult(1, SKU, 10, 1)));
+        when(inventory.findResult(ORDER_NUMBER, SalesOrder.SHIPMENT_CHANGE_TYPE)).thenReturn(NOT_APPLIED,
+                new InventoryStockChangeResultResponse(InventoryStockChangeResultResponse.Status.APPLIED, replay));
+        when(inventory.prepareChange(anyString())).thenReturn(() -> {
+            throw new StockChangeUnavailableException("Inventory 응답 유실");
+        }).thenReturn(() -> replay);
+
+        var request = new SalesOrderShipRequest(SHIPPED_DATE);
+        assertThrows(StockChangeUnavailableException.class,
+                () -> service.shipSalesOrder(ORDER_NUMBER, request, FIRST_ACTOR));
+        String firstRequestJson = shipmentProgress().requestJson();
+
+        assertEquals(SalesOrderStatus.SHIPPED, service.shipSalesOrder(ORDER_NUMBER, request, RETRY_ACTOR));
+
+        var savedDelivery = ArgumentCaptor.forClass(SalesDelivery.class);
+        verify(deliveries).save(savedDelivery.capture());
+        assertEquals(FIRST_ACTOR.employeeNumber(), savedDelivery.getValue().getShippedBy());
+        assertEquals(FIRST_ACTOR.name(), savedDelivery.getValue().getShippedByNameSnapshot());
+        verify(inventory, times(2)).prepareChange(firstRequestJson);
     }
 
     @Test

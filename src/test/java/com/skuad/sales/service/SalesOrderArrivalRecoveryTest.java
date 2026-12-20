@@ -67,6 +67,8 @@ class SalesOrderArrivalRecoveryTest {
     private static final String DB_PASSWORD = "test";
     private static final InventoryStockChangeRequest.Actor FIRST_ACTOR =
             new InventoryStockChangeRequest.Actor("BR002", "도착 담당자");
+    private static final InventoryStockChangeRequest.Actor RETRY_ACTOR =
+            new InventoryStockChangeRequest.Actor("BR003", "재시도 담당자");
 
     @Mock
     private SalesOrderRepository orders;
@@ -114,7 +116,7 @@ class SalesOrderArrivalRecoveryTest {
 
         line = new SalesOrderLine(ORDER_ID, 1, SKU, "브레이크 패드 전륜", "SET", BigDecimal.valueOf(38500), 10);
         delivery = new SalesDelivery(ORDER_ID);
-        delivery.recordShipment("HQ001", shippedDate, shippedDate.atStartOfDay());
+        delivery.recordShipment("HQ001", null, shippedDate, shippedDate.atStartOfDay());
         service = new SalesOrderService(orders, lines, deliveries, Optional.empty(), Optional.empty(),
                 transactions, Optional.of(inventory), JsonMapper.builder().build(), draftProgress);
         var lockDataSource = SalesOrderService.class.getDeclaredField("arrivalLockDataSource");
@@ -154,6 +156,7 @@ class SalesOrderArrivalRecoveryTest {
         assertEquals(SalesOrderStatus.RECEIVED, order.getStatus());
         assertEquals(8, line.getReceivedQuantity());
         assertEquals(FIRST_ACTOR.employeeNumber(), delivery.getReceivedBy());
+        assertEquals(FIRST_ACTOR.name(), delivery.getReceivedByNameSnapshot());
         assertEquals(receivedDate, delivery.getReceivedDate());
         assertEquals("포장 파손", delivery.getArrivalDifferenceNote());
         assertNull(order.getInventoryRequest());
@@ -163,6 +166,26 @@ class SalesOrderArrivalRecoveryTest {
         calls.verify(sendArrival).get();
         calls.verify(inventory).findResult(ORDER_NUMBER, ARRIVAL);
         verifyNoMoreInteractions(inventory, sendArrival);
+    }
+
+    @Test
+    void recoveryByAnotherEmployeeKeepsTheFirstArrivalActor() {
+        when(sendArrival.get()).thenThrow(new StockChangeUnavailableException("Inventory 응답 유실"));
+        when(inventory.findResult(ORDER_NUMBER, ARRIVAL)).thenReturn(
+                new InventoryStockChangeResultResponse(InventoryStockChangeResultResponse.Status.NOT_APPLIED, null),
+                applied());
+
+        try (var driver = mockConnection()) {
+            assertThrows(StockChangeUnavailableException.class,
+                    () -> service.arriveSalesOrder(ORDER_NUMBER, BRANCH, request, FIRST_ACTOR));
+            assertEquals(SalesOrderStatus.RECEIVED,
+                    service.arriveSalesOrder(ORDER_NUMBER, BRANCH, request, RETRY_ACTOR));
+        }
+
+        assertEquals(FIRST_ACTOR.employeeNumber(), delivery.getReceivedBy());
+        assertEquals(FIRST_ACTOR.name(), delivery.getReceivedByNameSnapshot());
+        assertNull(order.getInventoryRequest());
+        verify(sendArrival).get();
     }
 
     @Test
@@ -176,6 +199,7 @@ class SalesOrderArrivalRecoveryTest {
         }
 
         assertEquals(SalesOrderStatus.RECEIVED, order.getStatus());
+        assertEquals(FIRST_ACTOR.name(), delivery.getReceivedByNameSnapshot());
         assertNull(order.getInventoryRequest());
         verify(connection).close();
     }

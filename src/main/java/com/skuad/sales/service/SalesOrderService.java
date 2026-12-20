@@ -166,7 +166,8 @@ public class SalesOrderService {
         return new SalesOrderCreateResponse(order.getSoNumber(), order.getStatus());
     }
 
-    public SalesOrderStatus approveSalesOrder(String soNumber, String approvedBy) {
+    public SalesOrderStatus approveSalesOrder(String soNumber, InventoryStockChangeRequest.Actor actor) {
+        String approvedBy = actor == null ? null : actor.employeeNumber();
         if (approvedBy == null || approvedBy.isBlank()) {
             throw new AccessDeniedException("승인자를 확인할 수 없습니다.");
         }
@@ -198,7 +199,7 @@ public class SalesOrderService {
                     .orElseThrow(SalesOrderNotFoundException::new);
             requireRequested(lockedOrder, conflictMessage);
 
-            lockedOrder.approve(approvedBy, LocalDateTime.now(SEOUL_ZONE));
+            lockedOrder.approve(approvedBy, actor.name(), LocalDateTime.now(SEOUL_ZONE));
             return lockedOrder.getStatus();
         });
     }
@@ -221,10 +222,11 @@ public class SalesOrderService {
     }
 
     public SalesOrderStatus cancelSalesOrder(
-            String soNumber, String canceledBy, String branchWarehouseCode, String role
+            String soNumber, InventoryStockChangeRequest.Actor actor, String branchWarehouseCode, String role
     ) {
         boolean branchManager = "BRANCH_MANAGER".equals(role);
         boolean branchStaff = "BRANCH_STAFF".equals(role);
+        String canceledBy = actor == null ? null : actor.employeeNumber();
         if ((!branchManager && !branchStaff)
                 || canceledBy == null || canceledBy.isBlank()
                 || branchWarehouseCode == null || !branchWarehouseCode.startsWith("WH-BR-")) {
@@ -246,7 +248,7 @@ public class SalesOrderService {
             Optional<PreparedShipment> cancellation = transaction.execute(status -> {
                 SalesOrder order = lockOrderForCancellation(soNumber, canceledBy, branchWarehouseCode, branchStaff);
                 if (order.getInventoryChangeType() == null) {
-                    order.cancel(canceledBy, LocalDateTime.now(SEOUL_ZONE));
+                    order.cancel(canceledBy, actor.name(), LocalDateTime.now(SEOUL_ZONE));
                     return Optional.empty();
                 }
                 if (!SalesOrder.SHIPMENT_CHANGE_TYPE.equals(order.getInventoryChangeType())
@@ -280,7 +282,7 @@ public class SalesOrderService {
                 throw new SalesOrderStatusConflictException("이미 출고된 발주는 취소할 수 없습니다.");
             }
 
-            return finishVoidedShipmentCancellation(transaction, prepared, canceledBy);
+            return finishVoidedShipmentCancellation(transaction, prepared, actor);
         } finally {
             activeShipmentOrders.remove(soNumber);
         }
@@ -307,7 +309,7 @@ public class SalesOrderService {
     }
 
     private SalesOrderStatus finishVoidedShipmentCancellation(
-            TransactionTemplate transaction, PreparedShipment prepared, String canceledBy
+            TransactionTemplate transaction, PreparedShipment prepared, InventoryStockChangeRequest.Actor actor
     ) {
         return transaction.execute(status -> {
             SalesOrder order = salesOrderRepository.findForUpdateBySoNumber(prepared.firstRequest().orderNo())
@@ -324,7 +326,7 @@ public class SalesOrderService {
                 shipmentDraftProgressRepository.clearRetryStarted(order.getId());
             }
             order.clearStockChangeProgress();
-            order.cancel(canceledBy, LocalDateTime.now(SEOUL_ZONE));
+            order.cancel(actor.employeeNumber(), actor.name(), LocalDateTime.now(SEOUL_ZONE));
             return order.getStatus();
         });
     }
@@ -682,6 +684,7 @@ public class SalesOrderService {
 
             delivery.recordShipment(
                     firstRequest.actor().employeeNumber(),
+                    firstRequest.actor().name(),
                     firstRequest.businessDate(),
                     processedAt
             );
@@ -987,7 +990,8 @@ public class SalesOrderService {
 
             applyArrivalQuantities(order, firstRequest.lines());
             LocalDateTime receivedAt = result.processedAt().atZoneSameInstant(SEOUL_ZONE).toLocalDateTime();
-            delivery.recordArrival(firstRequest.actor().employeeNumber(), firstRequest.businessDate(),
+            delivery.recordArrival(firstRequest.actor().employeeNumber(), firstRequest.actor().name(),
+                    firstRequest.businessDate(),
                     receivedAt, saved.reasonCode(), saved.note());
             order.completeArrival();
             return order.getStatus();
@@ -1882,21 +1886,26 @@ public class SalesOrderService {
                 order.getStatus(),
                 order.getUrgency(),
                 order.getRequestedBy(),
+                order.getRequesterNameSnapshot(),
                 order.getRequestedDate(),
                 order.getRequestedAt(),
                 order.getRequestedDeliveryDate(),
                 order.getNote(),
                 order.getApprovedBy(),
+                order.getApprovedByNameSnapshot(),
                 order.getApprovedDate(),
                 order.getApprovedAt(),
                 order.getRejectionReasonCode(),
                 order.getRejectionNote(),
                 order.getCanceledBy(),
+                order.getCanceledByNameSnapshot(),
                 order.getCanceledAt(),
                 delivery.map(SalesDelivery::getShippedBy).orElse(null),
+                delivery.map(SalesDelivery::getShippedByNameSnapshot).orElse(null),
                 delivery.map(SalesDelivery::getShippedDate).orElse(null),
                 delivery.map(SalesDelivery::getShippedAt).orElse(null),
                 delivery.map(SalesDelivery::getReceivedBy).orElse(null),
+                delivery.map(SalesDelivery::getReceivedByNameSnapshot).orElse(null),
                 delivery.map(SalesDelivery::getReceivedDate).orElse(null),
                 delivery.map(SalesDelivery::getReceivedAt).orElse(null),
                 delivery.map(SalesDelivery::getArrivalDifferenceReasonCode).orElse(null),

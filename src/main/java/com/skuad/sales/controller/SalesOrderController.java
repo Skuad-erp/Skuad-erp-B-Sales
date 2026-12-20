@@ -60,7 +60,8 @@ public class SalesOrderController {
             @PathVariable("soNumber") String soNumber,
             @AuthenticationPrincipal Jwt user
     ) {
-        SalesOrderStatus status = salesOrderService.approveSalesOrder(soNumber, user.getSubject());
+        Actor actor = new Actor(user.getSubject(), user.getClaimAsString("name"));
+        SalesOrderStatus status = salesOrderService.approveSalesOrder(soNumber, actor);
         return ApiResponse.success(new SalesOrderApprovalResponse(soNumber, status));
     }
 
@@ -232,8 +233,9 @@ public class SalesOrderController {
             throw new AccessDeniedException("지점 역할만 발주를 취소할 수 있습니다.");
         }
 
+        Actor actor = new Actor(user.getSubject(), user.getClaimAsString("name"));
         SalesOrderStatus status = salesOrderService.cancelSalesOrder(
-                soNumber, user.getSubject(), branchWarehouseCode, user.getClaimAsString("role"));
+                soNumber, actor, branchWarehouseCode, user.getClaimAsString("role"));
         return ApiResponse.success(new SalesOrderCancelResponse(soNumber, status));
     }
 }
