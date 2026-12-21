@@ -85,3 +85,12 @@ jobs:
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
 
       - run: docker push "$IMAGE"
+
+  deploy-ec2:
+    name: EC2 서비스 배포
+    needs: publish-image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: Skuad-erp/Skuad-erp-B-Infra/.github/workflows/deploy-ec2.yml@0d87b000e28c1e273971da3a7f8b60ab9d0b712f
